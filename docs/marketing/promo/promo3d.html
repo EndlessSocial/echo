@@ -1,0 +1,538 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Echo promo (3D)</title>
+<style>
+  html,body{margin:0;background:#000;overflow:hidden;width:1920px;height:1080px}
+  #stage{position:relative;width:1920px;height:1080px;overflow:hidden;font-family:"Inter Display",Inter,sans-serif;-webkit-font-smoothing:antialiased}
+  canvas{position:absolute;inset:0}
+  .cap{position:absolute;left:0;right:0;text-align:center;color:#f5f5f7;opacity:0;will-change:transform,filter,opacity}
+  .h{font-weight:700;letter-spacing:-0.035em;line-height:1.02}
+  .s{font-weight:500;color:#86868b;letter-spacing:-0.01em}
+  .g{background:linear-gradient(95deg,#3dff7a 0%,#7dffb0 45%,#d9ffe8 100%);-webkit-background-clip:text;background-clip:text;color:transparent}
+  .w{display:inline-block;opacity:0}
+  #pill{display:inline-block;padding:22px 56px;border-radius:999px;background:#3dff7a;color:#03140a;font-weight:700;font-size:56px;letter-spacing:-0.02em}
+  #vig{position:absolute;inset:0;background:radial-gradient(ellipse at center,rgba(0,0,0,0) 55%,rgba(0,0,0,.55) 100%);pointer-events:none}
+  #dip{position:absolute;inset:0;background:#000;opacity:0;pointer-events:none}
+  #flash{position:absolute;inset:0;background:#eafff1;opacity:0;pointer-events:none}
+</style>
+<script type="importmap">
+{"imports":{"three":"./node_modules/three/build/three.module.js","three/addons/":"./node_modules/three/examples/jsm/"}}
+</script>
+</head>
+<body>
+<div id="stage">
+  <canvas id="gl" width="1920" height="1080"></canvas>
+  <div id="vig"></div>
+
+  <div class="cap" id="c1" style="top:120px"><div class="h" style="font-size:96px">Every platform has<br>an <span class="g">off switch.</span></div></div>
+  <div class="cap" id="c2" style="top:120px"><div class="h g" style="font-size:150px">This one doesn't.</div></div>
+  <div class="cap" id="c3" style="top:120px"><div class="h" style="font-size:150px"><span class="w" id="w1">Polls.</span> <span class="w g" id="w2">Posts.</span> <span class="w" id="w3">Chats.</span></div></div>
+  <div class="cap" id="c4" style="top:110px"><div class="h" style="font-size:120px">Copied to <span class="g">every peer.</span></div><div class="s" style="font-size:40px;margin-top:22px">No central server. Nothing to pull.</div></div>
+  <div class="cap" id="c5" style="top:690px"><div class="h" style="font-size:230px;letter-spacing:-0.05em">Echo</div></div>
+
+  <div class="cap" id="f1" style="top:110px"><div class="h" style="font-size:132px">No ads. <span class="g">Ever.</span></div><div class="s" style="font-size:40px;margin-top:20px">No tracking. No data sold. No feed algorithm.</div></div>
+  <div class="cap" id="f2" style="top:110px"><div class="h" style="font-size:132px">Bots <span class="g">can't vote.</span></div><div class="s" style="font-size:40px;margin-top:20px">Proof-of-work and one signed vote per person.</div></div>
+  <div class="cap" id="f3" style="top:110px"><div class="h" style="font-size:132px">Every vote, <span class="g">signed.</span></div><div class="s" style="font-size:40px;margin-top:20px">Change one, and the chain breaks. Anyone can check.</div></div>
+  <div class="cap" id="f4" style="top:110px"><div class="h" style="font-size:132px"><span class="g">Encrypted.</span> End to end.</div><div class="s" style="font-size:40px;margin-top:20px">AES-256-GCM. Your keys never leave your device.</div></div>
+  <div class="cap" id="f5" style="top:110px"><div class="h" style="font-size:132px">Run your <span class="g">own relay.</span></div><div class="s" style="font-size:40px;margin-top:20px">Or skip relays, and go browser to browser.</div></div>
+
+  <div class="cap" id="c6" style="top:110px"><div class="h" style="font-size:118px">Nobody can <span class="g">switch it off.</span></div></div>
+
+  <div class="cap" id="e1" style="top:560px"><div class="h" style="font-size:200px;letter-spacing:-0.05em">Echo</div></div>
+  <div class="cap" id="e2" style="top:820px"><span id="pill">endless.social</span></div>
+  <div class="cap" id="e3" style="top:975px"><div class="s" style="font-size:36px">Free. Open source. Nothing to install.</div></div>
+
+  <div id="dip"></div>
+  <div id="flash"></div>
+</div>
+
+<script type="module">
+import * as THREE from 'three';
+import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
+import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
+import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
+import { FontLoader } from 'three/addons/loaders/FontLoader.js';
+import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
+import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
+import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
+import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
+
+// 120 BPM: beat 0.5s, bar 2s. Beat drop at 10s. 32s total.
+const W = 1920, H = 1080, DURATION = 32, BEAT = 0.5;
+const GREEN = 0x3dff7a;
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const prog = (t, a, d) => clamp((t - a) / d);
+const outCubic = k => 1 - Math.pow(1 - clamp(k), 3);
+const inOutCubic = k => { k = clamp(k); return k < .5 ? 4 * k * k * k : 1 - Math.pow(-2 * k + 2, 3) / 2; };
+const outBack = k => { k = clamp(k); const s = 1.4; return 1 + (s + 1) * Math.pow(k - 1, 3) + s * Math.pow(k - 1, 2); };
+const outExpo = k => (k = clamp(k)) === 1 ? 1 : 1 - Math.pow(2, -10 * k);
+
+// ---------- renderer, scene, post ----------
+const renderer = new THREE.WebGLRenderer({ canvas: document.getElementById('gl'), antialias: true, preserveDrawingBuffer: true });
+renderer.setPixelRatio(1);
+renderer.setSize(W, H, false);
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.0;
+renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+const scene = new THREE.Scene();
+const pmrem = new THREE.PMREMGenerator(renderer);
+scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
+scene.environmentIntensity = 0.9;
+
+// background: soft dark radial gradient
+{
+  const cv = document.createElement('canvas'); cv.width = 960; cv.height = 540;
+  const g = cv.getContext('2d');
+  const rg = g.createRadialGradient(480, 300, 0, 480, 300, 620);
+  rg.addColorStop(0, '#0c1410'); rg.addColorStop(0.55, '#050806'); rg.addColorStop(1, '#000');
+  g.fillStyle = rg; g.fillRect(0, 0, 960, 540);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace;
+  scene.background = tex;
+}
+
+const camera = new THREE.PerspectiveCamera(30, W / H, 0.1, 100);
+const rt = new THREE.WebGLRenderTarget(W, H, { type: THREE.HalfFloatType, samples: 4 });
+const composer = new EffectComposer(renderer, rt);
+composer.setPixelRatio(1);
+composer.setSize(W, H);
+composer.addPass(new RenderPass(scene, camera));
+const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.55, 0.82);
+composer.addPass(bloom);
+composer.addPass(new OutputPass());
+
+// key and rim lights on top of the environment
+const key = new THREE.DirectionalLight(0xffffff, 1.4); key.position.set(3, 4, 5); scene.add(key);
+const rim = new THREE.DirectionalLight(0x9dffc4, 2.2); rim.position.set(-4, 2, -3); scene.add(rim);
+
+// ---------- materials ----------
+const titanium = new THREE.MeshPhysicalMaterial({ color: 0x3a3f3c, metalness: 1, roughness: 0.28, clearcoat: 0.4 });
+const blackGlass = new THREE.MeshPhysicalMaterial({ color: 0x020302, metalness: 0, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.02 });
+const greenMetal = new THREE.MeshPhysicalMaterial({ color: GREEN, metalness: 0.75, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.05, emissive: GREEN, emissiveIntensity: 0.08 });
+const chrome = new THREE.MeshPhysicalMaterial({ color: 0xaab5ae, metalness: 1, roughness: 0.12, clearcoat: 1, emissive: GREEN, emissiveIntensity: 0 });
+const greenGlass = new THREE.MeshPhysicalMaterial({ color: GREEN, metalness: 0.1, roughness: 0.08, clearcoat: 1, transparent: true, opacity: 0.88, emissive: GREEN, emissiveIntensity: 0.25 });
+const greyPlastic = new THREE.MeshPhysicalMaterial({ color: 0x8b918d, metalness: 0.2, roughness: 0.35, clearcoat: 0.6, transparent: true });
+const botRed = new THREE.MeshPhysicalMaterial({ color: 0xff5a4f, metalness: 0.3, roughness: 0.2, clearcoat: 1, emissive: 0xff3b30, emissiveIntensity: 0.5, transparent: true });
+
+function roundedRectShape(w, h, r) {
+  const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
+  s.moveTo(x + r, y); s.lineTo(x + w - r, y); s.quadraticCurveTo(x + w, y, x + w, y + r);
+  s.lineTo(x + w, y + h - r); s.quadraticCurveTo(x + w, y + h, x + w - r, y + h);
+  s.lineTo(x + r, y + h); s.quadraticCurveTo(x, y + h, x, y + h - r);
+  s.lineTo(x, y + r); s.quadraticCurveTo(x, y, x + r, y);
+  return s;
+}
+function planarUV(geo) {
+  geo.computeBoundingBox();
+  const b = geo.boundingBox, p = geo.attributes.position, uv = new Float32Array(p.count * 2);
+  for (let i = 0; i < p.count; i++) { uv[i * 2] = (p.getX(i) - b.min.x) / (b.max.x - b.min.x); uv[i * 2 + 1] = (p.getY(i) - b.min.y) / (b.max.y - b.min.y); }
+  geo.setAttribute('uv', new THREE.BufferAttribute(uv, 2));
+}
+
+// ---------- the phone ----------
+const PW = 0.78, PH = 1.62, PD = 0.07, PB = 0.014;
+const screenCanvas = document.createElement('canvas'); screenCanvas.width = 720; screenCanvas.height = 1500;
+const screenTex = new THREE.CanvasTexture(screenCanvas); screenTex.colorSpace = THREE.SRGBColorSpace; screenTex.anisotropy = 8;
+const screenMat = new THREE.MeshBasicMaterial({ map: screenTex, toneMapped: false, color: 0x000000 });
+
+const phone = new THREE.Group();
+{
+  const body = new THREE.ExtrudeGeometry(roundedRectShape(PW, PH, 0.13), { depth: PD, bevelEnabled: true, bevelThickness: PB, bevelSize: PB, bevelSegments: 6, curveSegments: 24 });
+  body.translate(0, 0, -PD / 2);
+  phone.add(new THREE.Mesh(body, titanium));
+  const front = new THREE.Mesh(new THREE.ShapeGeometry(roundedRectShape(PW + 0.016, PH + 0.016, 0.135), 24), blackGlass);
+  front.position.z = PD / 2 + PB + 0.0008; phone.add(front);
+  const sg = new THREE.ShapeGeometry(roundedRectShape(PW - 0.05, PH - 0.05, 0.11), 24); planarUV(sg);
+  const screen = new THREE.Mesh(sg, screenMat); screen.position.z = PD / 2 + PB + 0.0016; phone.add(screen);
+  const glassTop = new THREE.Mesh(new THREE.ShapeGeometry(roundedRectShape(PW + 0.016, PH + 0.016, 0.135), 24),
+    new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.06, roughness: 0.02, clearcoat: 1, metalness: 0 }));
+  glassTop.position.z = PD / 2 + PB + 0.0024; phone.add(glassTop);
+  // camera bump on the back
+  const bump = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.34, 0.03, 4, 0.06), blackGlass);
+  bump.position.set(-PW / 2 + 0.24, PH / 2 - 0.24, -PD / 2 - PB - 0.012); phone.add(bump);
+  const lensGeo = new THREE.CylinderGeometry(0.055, 0.06, 0.03, 40); lensGeo.rotateX(Math.PI / 2);
+  for (const [lx, ly] of [[-0.075, 0.075], [-0.075, -0.075], [0.075, 0]]) {
+    const lens = new THREE.Mesh(lensGeo, titanium); lens.position.set(bump.position.x + lx, bump.position.y + ly, bump.position.z - 0.025); phone.add(lens);
+    const eye = new THREE.Mesh(new THREE.CircleGeometry(0.04, 32), blackGlass); eye.rotation.y = Math.PI; eye.position.set(lens.position.x, lens.position.y, lens.position.z - 0.0155); phone.add(eye);
+  }
+  // side buttons
+  const btn = new RoundedBoxGeometry(0.012, 0.16, 0.03, 2, 0.005);
+  const b1 = new THREE.Mesh(btn, titanium); b1.position.set(PW / 2 + PB + 0.004, 0.32, 0); phone.add(b1);
+  const b2 = new THREE.Mesh(btn, titanium); b2.position.set(-PW / 2 - PB - 0.004, 0.42, 0); phone.add(b2);
+  const b3 = new THREE.Mesh(btn, titanium); b3.position.set(-PW / 2 - PB - 0.004, 0.22, 0); phone.add(b3);
+}
+scene.add(phone);
+
+function drawScreen(t) {
+  const c = screenCanvas.getContext('2d'), w = 720, h = 1500;
+  c.fillStyle = '#060907'; c.fillRect(0, 0, w, h);
+  const glow = c.createRadialGradient(360, 300, 0, 360, 300, 700); glow.addColorStop(0, 'rgba(61,255,122,.16)'); glow.addColorStop(1, 'rgba(61,255,122,0)');
+  c.fillStyle = glow; c.fillRect(0, 0, w, h);
+  c.fillStyle = '#f5f5f7'; c.font = '600 34px Inter'; c.fillText('9:41', 70, 78);
+  c.fillRect(600, 56, 52, 24); c.fillStyle = '#060907'; c.fillRect(604, 60, 44, 16); c.fillStyle = '#3dff7a'; c.fillRect(606, 62, 36, 12);
+  c.fillStyle = '#000'; c.beginPath(); c.roundRect(270, 34, 180, 54, 27); c.fill();
+  // header
+  c.fillStyle = '#3dff7a';
+  [[0, 34], [22, 54], [44, 76]].forEach(([x, hh]) => { c.beginPath(); c.roundRect(64 + x, 210 - hh, 14, hh, 4); c.fill(); });
+  c.beginPath(); c.arc(115, 124, 8, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#f5f5f7'; c.font = '800 64px "Inter Display"'; c.fillText('Echo', 150, 208);
+  c.fillStyle = '#86868b'; c.font = '500 28px Inter'; c.fillText('Your network · 29 peers synced', 66, 262);
+  // poll card
+  c.fillStyle = '#0f1512'; c.beginPath(); c.roundRect(40, 300, 640, 520, 36); c.fill();
+  c.strokeStyle = 'rgba(61,255,122,.25)'; c.lineWidth = 2; c.stroke();
+  c.fillStyle = '#86868b'; c.font = '600 24px Inter'; c.fillText('POLL · 1,204 VOTES · SIGNED', 80, 360);
+  c.fillStyle = '#f5f5f7'; c.font = '700 44px "Inter Display"'; c.fillText('Pineapple on pizza?', 80, 420);
+  const opts = [['Yes', .62], ['No', .31], ['Only ironically', .07]];
+  const fill = outCubic(prog(t, 4.4, 1.4)) + (t >= 22 ? 0 : 0);
+  opts.forEach(([n, v], i) => {
+    const y = 470 + i * 104;
+    c.fillStyle = '#18201c'; c.beginPath(); c.roundRect(80, y, 560, 76, 20); c.fill();
+    c.fillStyle = i === 0 ? '#3dff7a' : 'rgba(61,255,122,.32)'; c.beginPath(); c.roundRect(80, y, Math.max(40, 560 * v * fill), 76, 20); c.fill();
+    c.fillStyle = i === 0 ? '#03140a' : '#f5f5f7'; c.font = '700 32px Inter'; c.fillText(n, 106, y + 49);
+    c.fillStyle = '#f5f5f7'; c.textAlign = 'right'; c.fillText(Math.round(v * 100 * fill) + '%', 614, y + 49); c.textAlign = 'left';
+  });
+  // feed cards
+  const posts = [['swift-bridge-vulture', 'Release date announced: 2 Oct'], ['quiet-river-fox', 'Our relay just passed 30 peers']];
+  posts.forEach(([u, txt], i) => {
+    const y = 860 + i * 230;
+    c.fillStyle = '#0f1512'; c.beginPath(); c.roundRect(40, y, 640, 200, 32); c.fill();
+    c.fillStyle = '#3dff7a'; c.beginPath(); c.arc(100, y + 62, 30, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#03140a'; c.font = '800 30px Inter'; c.textAlign = 'center'; c.fillText(u[0].toUpperCase(), 100, y + 73); c.textAlign = 'left';
+    c.fillStyle = '#f5f5f7'; c.font = '700 30px Inter'; c.fillText(u, 150, y + 56);
+    c.fillStyle = '#3dff7a'; c.font = '600 22px Inter'; c.fillText('✓ signature valid', 150, y + 90);
+    c.fillStyle = '#d2d2d7'; c.font = '500 32px Inter'; c.fillText(txt, 70, y + 158);
+  });
+  // dock
+  c.fillStyle = 'rgba(28,34,31,.95)'; c.beginPath(); c.roundRect(110, 1340, 500, 100, 50); c.fill();
+  ['#3dff7a', '#86868b', '#86868b', '#86868b'].forEach((col, i) => { c.fillStyle = col; c.beginPath(); c.arc(190 + i * 113, 1390, 15, 0, Math.PI * 2); c.fill(); });
+  screenTex.needsUpdate = true;
+}
+
+// ---------- the Echo mark, extruded ----------
+const logo = new THREE.Group();
+{
+  const opts = { depth: 44, bevelEnabled: true, bevelThickness: 10, bevelSize: 8, bevelSegments: 6, curveSegments: 32 };
+  const bars = [[120, 112], [228, 192], [336, 272]];
+  const g = new THREE.Group();
+  for (const [x, h] of bars) {
+    const s = roundedRectShape(56, h, 14);
+    const m = new THREE.Mesh(new THREE.ExtrudeGeometry(s, opts), greenMetal);
+    m.position.set(x + 28 - 256, (412 - h / 2) * -1 + 256, 0); g.add(m);
+  }
+  const dot = new THREE.Shape(); dot.absarc(0, 0, 30, 0, Math.PI * 2, false);
+  const dm = new THREE.Mesh(new THREE.ExtrudeGeometry(dot, opts), greenMetal); dm.position.set(0, -96 + 256, 0); g.add(dm);
+  g.position.z = -22;
+  logo.add(g);
+  logo.scale.setScalar(1 / 230);
+}
+scene.add(logo);
+
+// ---------- peer network globe ----------
+const net = new THREE.Group();
+const NN = 140, NODE_POS = [];
+for (let i = 0; i < NN; i++) {
+  const y = 1 - (i / (NN - 1)) * 2, r = Math.sqrt(1 - y * y), th = i * 2.399963;
+  NODE_POS.push(new THREE.Vector3(Math.cos(th) * r, y, Math.sin(th) * r).multiplyScalar(2.1));
+}
+const nodeMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.035, 16, 12), new THREE.MeshBasicMaterial({ color: 0x7dffb0, toneMapped: false }), NN);
+net.add(nodeMesh);
+const edgePairs = [];
+for (let i = 0; i < NN; i++) for (let j = i + 1; j < NN; j++) if (NODE_POS[i].distanceTo(NODE_POS[j]) < 0.62) edgePairs.push([i, j]);
+const edgeGeo = new THREE.BufferGeometry();
+const edgeArr = new Float32Array(edgePairs.length * 6);
+edgeGeo.setAttribute('position', new THREE.BufferAttribute(edgeArr, 3));
+const edgeMat = new THREE.LineBasicMaterial({ color: GREEN, transparent: true, opacity: 0.32, toneMapped: false });
+net.add(new THREE.LineSegments(edgeGeo, edgeMat));
+const youNode = new THREE.Mesh(new THREE.SphereGeometry(0.12, 32, 24), new THREE.MeshBasicMaterial({ color: 0xb8ffd4, toneMapped: false }));
+youNode.position.copy(NODE_POS[37]); net.add(youNode);
+const youRing = new THREE.Mesh(new THREE.TorusGeometry(0.2, 0.008, 8, 64), new THREE.MeshBasicMaterial({ color: GREEN, transparent: true, toneMapped: false }));
+net.add(youRing);
+// packets moving along edges
+const NPK = 70;
+const pkMesh = new THREE.InstancedMesh(new THREE.SphereGeometry(0.018, 8, 6), new THREE.MeshBasicMaterial({ color: 0xffffff, toneMapped: false }), NPK);
+net.add(pkMesh);
+scene.add(net);
+
+const _m = new THREE.Matrix4(), _v = new THREE.Vector3(), _q = new THREE.Quaternion(), _s = new THREE.Vector3();
+function updateNet(t, birth, spread) {
+  // nodes are "born" from the centre outward over `spread` seconds
+  for (let i = 0; i < NN; i++) {
+    const k = outBack(prog(t, birth + (i / NN) * spread, 0.35));
+    _v.copy(NODE_POS[i]).multiplyScalar(lerp(0.2, 1, outCubic(prog(t, birth + (i / NN) * spread, 0.5))));
+    _m.compose(_v, _q, _s.setScalar(k)); nodeMesh.setMatrixAt(i, _m);
+  }
+  nodeMesh.instanceMatrix.needsUpdate = true;
+  edgePairs.forEach(([a, b], e) => {
+    const ka = prog(t, birth + (Math.max(a, b) / NN) * spread + 0.2, 0.4);
+    const A = NODE_POS[a], B = NODE_POS[b];
+    const sa = lerp(0.2, 1, outCubic(prog(t, birth + (a / NN) * spread, 0.5))), sb = lerp(0.2, 1, outCubic(prog(t, birth + (b / NN) * spread, 0.5)));
+    edgeArr.set([A.x * sa, A.y * sa, A.z * sa, lerp(A.x * sa, B.x * sb, ka), lerp(A.y * sa, B.y * sb, ka), lerp(A.z * sa, B.z * sb, ka)], e * 6);
+  });
+  edgeGeo.attributes.position.needsUpdate = true;
+  for (let i = 0; i < NPK; i++) {
+    const [a, b] = edgePairs[(i * 37) % edgePairs.length];
+    const p = ((t * 0.8 + i * 0.137) % 1);
+    _v.copy(NODE_POS[a]).lerp(NODE_POS[b], p);
+    const vis = prog(t, birth + spread * 0.7, 0.5);
+    _m.compose(_v, _q, _s.setScalar(vis)); pkMesh.setMatrixAt(i, _m);
+  }
+  pkMesh.instanceMatrix.needsUpdate = true;
+}
+
+// ---------- "AD" that falls apart ----------
+const adGroup = new THREE.Group(); scene.add(adGroup);
+let adA, adD;
+
+// ---------- poll bars + a bot ----------
+const poll = new THREE.Group();
+const barMeshes = [];
+[[-0.85, 2.0], [0, 1.15], [0.85, 0.42]].forEach(([x, h], i) => {
+  const geo = new RoundedBoxGeometry(0.6, h, 0.6, 5, 0.08); geo.translate(0, h / 2, 0);
+  const m = new THREE.Mesh(geo, i === 0 ? greenMetal : greenGlass); m.position.x = x; poll.add(m); barMeshes.push(m);
+});
+const bot = new THREE.Mesh(new RoundedBoxGeometry(0.42, 0.42, 0.42, 4, 0.07), botRed); poll.add(bot);
+const botEye = new THREE.Mesh(new THREE.BoxGeometry(0.26, 0.06, 0.02), new THREE.MeshBasicMaterial({ color: 0x2a0503 }));
+bot.add(botEye); botEye.position.set(0, 0.04, 0.215);
+poll.position.y = -1.0;
+scene.add(poll);
+
+// ---------- chain of signed links ----------
+const chain = new THREE.Group();
+const links = [];
+const linkGeo = new THREE.TorusGeometry(0.3, 0.075, 28, 72); linkGeo.scale(1.5, 1, 1);
+for (let i = 0; i < 9; i++) {
+  const mat = chrome.clone();
+  const l = new THREE.Mesh(linkGeo, mat);
+  l.position.x = (i - 4) * 0.66; if (i % 2) l.rotation.x = Math.PI / 2;
+  chain.add(l); links.push(l);
+}
+scene.add(chain);
+
+// ---------- padlock ----------
+const lock = new THREE.Group();
+{
+  const s = roundedRectShape(1.3, 1.05, 0.2);
+  const hole = new THREE.Path(); hole.absarc(0, 0.1, 0.11, 0, Math.PI * 2, true); s.holes.push(hole);
+  const body = new THREE.Mesh(new THREE.ExtrudeGeometry(s, { depth: 0.42, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.05, bevelSegments: 6, curveSegments: 32 }), greenMetal);
+  body.position.z = -0.21; lock.add(body);
+  const keyGlow = new THREE.Mesh(new THREE.CircleGeometry(0.1, 32), new THREE.MeshBasicMaterial({ color: 0xd9ffe8, toneMapped: false }));
+  keyGlow.position.set(0, 0.1, -0.05); lock.add(keyGlow); lock.userData.keyGlow = keyGlow;
+  const shackle = new THREE.Group();
+  const arc = new THREE.Mesh(new THREE.TorusGeometry(0.4, 0.1, 28, 64, Math.PI), chrome); arc.position.y = 0.55; shackle.add(arc);
+  const legGeo = new THREE.CylinderGeometry(0.1, 0.1, 0.55, 28);
+  const l1 = new THREE.Mesh(legGeo, chrome); l1.position.set(-0.4, 0.28, 0); shackle.add(l1);
+  const l2 = new THREE.Mesh(legGeo, chrome); l2.position.set(0.4, 0.28, 0); shackle.add(l2);
+  shackle.position.y = 0.3;
+  lock.add(shackle); lock.userData.shackle = shackle;
+}
+lock.position.y = -0.35;
+scene.add(lock);
+
+// ---------- captions ----------
+const $ = id => document.getElementById(id);
+function cap(id, t, t0, t1, opts = {}) {
+  const el = $(id); const { blur = 18, rise = 30 } = opts;
+  const a = outCubic(prog(t, t0, 0.55)) * (1 - inOutCubic(prog(t, t1 - 0.3, 0.3)));
+  el.style.opacity = a.toFixed(3);
+  const k = outExpo(prog(t, t0, 0.7));
+  el.style.transform = `translateY(${(rise * (1 - k)).toFixed(1)}px) scale(${(1 + 0.04 * (1 - k)).toFixed(4)})`;
+  el.style.filter = `blur(${(blur * (1 - k) + 10 * prog(t, t1 - 0.3, 0.3)).toFixed(1)}px) drop-shadow(0 6px 28px rgba(0,0,0,.9))`;
+}
+function word(id, t, t0) {
+  const el = $(id), k = outExpo(prog(t, t0, 0.5));
+  el.style.opacity = outCubic(prog(t, t0, 0.3)).toFixed(3);
+  el.style.transform = `translateY(${(40 * (1 - k)).toFixed(1)}px)`;
+  el.style.filter = `blur(${(14 * (1 - k)).toFixed(1)}px)`;
+}
+
+// ---------- the timeline ----------
+function hideAll() { phone.visible = logo.visible = net.visible = adGroup.visible = poll.visible = chain.visible = lock.visible = false; }
+
+function render(t) {
+  hideAll();
+  scene.environmentRotation.set(0, 0, 0);
+  bloom.strength = 0.55;
+  const cam = (x, y, z, lx = 0, ly = 0, lz = 0) => { camera.position.set(x, y, z); camera.lookAt(lx, ly, lz); };
+
+  // phone: 0-10s, and the hero shot 22-26s
+  if (t < 10 || (t >= 22 && t < 26)) {
+    phone.visible = true;
+    drawScreen(t);
+    phone.scale.setScalar(1); phone.position.set(0, 0, 0);
+    if (t < 10) {
+      const on = outCubic(prog(t, 4.0, 0.6));
+      screenMat.color.setScalar(on);
+      // a slow reveal: from the back, edge-on, turning to face us
+      const ry = lerp(-2.7, 0.22, inOutCubic(prog(t, 0, 7.5)));
+      phone.rotation.set(lerp(0.35, 0.08, prog(t, 0, 7)), ry, lerp(0.18, 0, prog(t, 0, 7)));
+      phone.position.y = -0.42 + Math.sin(t * 1.3) * 0.02;
+      scene.environmentRotation.y = t * 0.45;
+      if (t >= 8) {
+        const k = inOutCubic(prog(t, 8, 1.6));
+        phone.scale.setScalar(lerp(1, 0.22, k));
+        phone.position.y = lerp(-0.42, 0, k); net.position.y = 0;
+        phone.rotation.y = 0.22 + k * 1.2;
+        net.visible = true;
+        net.rotation.set(0.25, t * 0.25, 0);
+        updateNet(t, 8.0, 1.4);
+        net.scale.setScalar(0.7);
+        youNode.visible = youRing.visible = false;
+      }
+      const dz = t < 8 ? lerp(5.6, 4.5, inOutCubic(prog(t, 0, 8))) : lerp(4.5, 8.2, inOutCubic(prog(t, 8, 2)));
+      const orb = t < 8 ? lerp(-0.25, 0.08, prog(t, 0, 8)) : 0.08 + 0.35 * inOutCubic(prog(t, 8, 2));
+      cam(Math.sin(orb) * dz, t < 8 ? 0.15 : lerp(0.15, 1.2, prog(t, 8, 2)), Math.cos(orb) * dz, 0, t < 8 ? -0.05 : lerp(-0.05, 0.75, inOutCubic(prog(t, 8, 1.2))), 0);
+    } else {
+      const lt = t - 22;
+      screenMat.color.setScalar(1);
+      phone.rotation.set(0.06, lerp(0.55, -0.3, inOutCubic(prog(lt, 0, 4))), 0);
+      phone.position.y = -0.27 + Math.sin(t * 1.3) * 0.02;
+      scene.environmentRotation.y = 1.2 + lt * 0.5;
+      cam(0, 0.1, lerp(5.6, 6.0, lt / 4), 0, 0.0, 0);
+    }
+  }
+
+  // logo drop: 10-12s
+  if (t >= 10 && t < 12) {
+    const lt = t - 10;
+    logo.visible = true;
+    logo.position.set(0, 0.45, 0);
+    const k = outBack(prog(lt, 0, 0.7));
+    logo.scale.setScalar(k / 230);
+    logo.rotation.set(0, lerp(-Math.PI * 1.15, 0.0, outExpo(prog(lt, 0, 1.2))) + Math.sin(lt * 1.5) * 0.08, 0);
+    scene.environmentRotation.y = -1.6 + lt * 1.8;
+    bloom.strength = 0.7;
+    cam(0, 0.3, 6, 0, 0.1, 0);
+  }
+
+  // features: 12-22s
+  const f = (a) => t >= a && t < a + 2;
+  if (f(12)) {
+    const lt = t - 12;
+    adGroup.visible = true;
+    const split = outCubic(prog(lt, 0.75, 1.0)), drop = Math.pow(prog(lt, 0.75, 1.1), 2);
+    adA.position.set(-0.78 - split * 1.2, -0.55 - drop * 3, 0); adA.rotation.set(drop * 1.2, lt * 0.2, split * 0.9);
+    adD.position.set(0.78 + split * 1.2, -0.55 - drop * 3.2, 0); adD.rotation.set(-drop * 0.9, -lt * 0.2, -split * 1.1);
+    greyPlastic.opacity = 1 - prog(lt, 1.2, 0.6);
+    adGroup.rotation.y = lerp(-0.35, 0.15, lt / 2);
+    scene.environmentRotation.y = lt * 0.6;
+    cam(0, 0.4, 7.6, 0, 0.45, 0);
+  }
+  if (f(14)) {
+    const lt = t - 14;
+    poll.visible = true;
+    barMeshes.forEach((m, i) => { m.scale.y = Math.max(0.001, outBack(prog(lt, 0.05 + i * 0.12, 0.5))); });
+    // the bot drops in on bar 3, then gets knocked out of frame
+    const fall = prog(lt, 0.55, 0.3), kick = prog(lt, 0.9, 0.8);
+    bot.position.set(0.85 + kick * 3.2, lerp(3.2, 0.42 + 0.21, fall * fall) + kick * 2.2 - kick * kick * 1.0, kick * 1.5);
+    bot.rotation.set(kick * 4, kick * 3, kick * 2);
+    bot.visible = lt > 0.5;
+    botRed.opacity = 1 - prog(lt, 1.3, 0.4);
+    poll.rotation.y = lerp(-0.55, -0.2, inOutCubic(lt / 2));
+    scene.environmentRotation.y = 0.8 + lt * 0.5;
+    cam(0, 1.0, 8.2, 0, 0.55, 0);
+  }
+  if (f(16)) {
+    const lt = t - 16;
+    chain.visible = true;
+    chain.rotation.set(0.25, -0.5 + lt * 0.12, 0);
+    links.forEach((l, i) => {
+      const lit = prog(lt, 0.1 + i * 0.09, 0.15) * (1 - prog(lt, 0.4 + i * 0.09, 0.6) * 0.75);
+      l.material.emissive.setHex(GREEN); l.material.emissiveIntensity = lit * 0.3;
+      l.position.y = 0;
+      if (i === 5 && lt > 1.15) { // tampered link: turns red and pops out
+        const k = outBack(prog(lt, 1.15, 0.35));
+        l.material.emissive.setHex(0xff3b30); l.material.emissiveIntensity = 0.45;
+        l.position.y = k * 0.45;
+      }
+    });
+    scene.environmentRotation.y = lt * 0.7;
+    bloom.strength = 0.35;
+    cam(lerp(-0.8, 0.8, lt / 2), 1.1, 8.6, 0, 0.55, 0);
+  }
+  if (f(18)) {
+    const lt = t - 18;
+    lock.visible = true;
+    const close = outBack(prog(lt, 0.75, 0.25));
+    lock.userData.shackle.position.y = lerp(0.62, 0.3, close);
+    lock.userData.shackle.rotation.y = lerp(0.9, 0, close);
+    lock.userData.keyGlow.material.color.setScalar(0.1 + 0.9 * prog(lt, 0.95, 0.2));
+    lock.rotation.set(0.1, lerp(-0.6, 0.35, inOutCubic(lt / 2)), 0);
+    lock.scale.setScalar(1 + 0.04 * Math.exp(-Math.max(0, lt - 0.95) * 8) * (lt > 0.95 ? 1 : 0));
+    scene.environmentRotation.y = lt * 0.8;
+    bloom.strength = 0.6 + 0.5 * Math.exp(-Math.max(0, lt - 0.95) * 4) * (lt > 0.95 ? 1 : 0);
+    cam(0, 0.6, 7.6, 0, 0.55, 0);
+  }
+  if (f(20)) {
+    const lt = t - 20;
+    net.visible = true; net.scale.setScalar(1);
+    net.rotation.set(0.2, 1.1 + lt * 0.3, 0);
+    updateNet(t, 19.0, 0.01);
+    youNode.visible = youRing.visible = true;
+    youRing.position.copy(NODE_POS[37]); youRing.lookAt(0, 0, 0);
+    const rp = (lt % 1);
+    youRing.scale.setScalar(1 + rp * 2.5); youRing.material.opacity = 1 - rp;
+    cam(0, 0.3, 11.0, 0, 1.15, 0);
+  }
+
+  // end card: 26-32s
+  if (t >= 26) {
+    const lt = t - 26;
+    logo.visible = true;
+    logo.position.set(0, 0.75, 0);
+    logo.scale.setScalar(outBack(prog(lt, 0, 0.8)) * 0.62 / 230);
+    logo.rotation.set(0, lerp(-1.2, 0, outExpo(prog(lt, 0, 1.4))) + Math.sin(lt * 0.9) * 0.18, 0);
+    scene.environmentRotation.y = lt * 0.6;
+    cam(0, 0.2, 6, 0, 0.1, 0);
+  }
+
+  // captions
+  cap('c1', t, 0.4, 3.7);
+  cap('c2', t, 4.2, 5.95);
+  $('c3').style.opacity = t >= 6 && t < 8 ? (1 - prog(t, 7.7, 0.3)).toFixed(3) : 0;
+  word('w1', t, 6.0); word('w2', t, 6.5); word('w3', t, 7.0);
+  cap('c4', t, 8.2, 9.9);
+  cap('c5', t, 10.55, 11.95, { blur: 30, rise: 0 });
+  cap('f1', t, 12.15, 13.95); cap('f2', t, 14.15, 15.95); cap('f3', t, 16.15, 17.95); cap('f4', t, 18.15, 19.95); cap('f5', t, 20.15, 21.95);
+  cap('c6', t, 22.3, 25.9);
+  cap('e1', t, 26.4, 99, { blur: 30, rise: 0 }); cap('e2', t, 27.0, 99); cap('e3', t, 27.6, 99);
+
+  // dip to black between cuts, flash on the drop, fade out at the end
+  let dip = 0;
+  for (const c of [12, 14, 16, 18, 20, 22, 26]) dip = Math.max(dip, 1 - Math.abs(t - c) / 0.14);
+  dip = Math.max(dip, prog(t, 30.6, 1.3));
+  dip = Math.max(dip, 1 - prog(t, 0, 0.8));
+  $('dip').style.opacity = clamp(dip).toFixed(3);
+  $('flash').style.opacity = (t >= 10 ? 0.85 * (1 - prog(t, 10, 0.35)) : 0).toFixed(3);
+
+  composer.render();
+}
+
+// ---------- boot ----------
+const fontReady = Promise.resolve().then(() => {
+  // bold geometric "A" and "D", drawn by hand (three.js no longer ships typeface fonts)
+  const ext = { depth: 0.42, bevelEnabled: true, bevelThickness: 0.05, bevelSize: 0.035, bevelSegments: 5, curveSegments: 24 };
+  const A = new THREE.Shape([[-0.56, -0.66], [-0.17, 0.66], [0.17, 0.66], [0.56, -0.66], [0.27, -0.66], [0.19, -0.38], [-0.19, -0.38], [-0.27, -0.66]].map(([x, y]) => new THREE.Vector2(x, y)));
+  A.holes.push(new THREE.Path([[-0.115, -0.13], [0, 0.27], [0.115, -0.13]].map(([x, y]) => new THREE.Vector2(x, y))));
+  const D = new THREE.Shape();
+  D.moveTo(-0.46, -0.66); D.lineTo(0.02, -0.66); D.quadraticCurveTo(0.58, -0.66, 0.58, 0); D.quadraticCurveTo(0.58, 0.66, 0.02, 0.66); D.lineTo(-0.46, 0.66); D.closePath();
+  const Dh = new THREE.Path();
+  Dh.moveTo(-0.2, -0.4); Dh.lineTo(-0.2, 0.4); Dh.lineTo(0.0, 0.4); Dh.quadraticCurveTo(0.31, 0.4, 0.31, 0); Dh.quadraticCurveTo(0.31, -0.4, 0.0, -0.4); Dh.closePath();
+  D.holes.push(Dh);
+  const mk = sh => { const g = new THREE.ExtrudeGeometry(sh, ext); g.center(); return new THREE.Mesh(g, greyPlastic); };
+  adA = mk(A); adD = mk(D); adGroup.add(adA, adD);
+});
+
+window.DURATION = DURATION;
+window.ready = Promise.all([fontReady, document.fonts.ready, document.fonts.load('700 40px "Inter Display"'), document.fonts.load('500 40px "Inter Display"'), document.fonts.load('800 40px Inter')]);
+window.render = render;
+
+if (!location.search.includes('render=1')) {
+  window.ready.then(() => { const s = performance.now(); const loop = () => { render(((performance.now() - s) / 1000) % DURATION); requestAnimationFrame(loop); }; loop(); });
+}
+</script>
+</body>
+</html>

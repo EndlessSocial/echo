@@ -1,0 +1,8 @@
+{
+  "name": "echo-promo",
+  "private": true,
+  "description": "Renders the Echo promo videos. npm install, then node render.cjs or node render3d.cjs",
+  "dependencies": {
+    "three": "0.187.0"
+  }
+}
