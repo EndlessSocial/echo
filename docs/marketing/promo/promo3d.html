@@ -28,15 +28,16 @@
 
   <div class="cap" id="c1" style="top:120px"><div class="h" style="font-size:96px">Every platform has<br>an <span class="g">off switch.</span></div></div>
   <div class="cap" id="c2" style="top:120px"><div class="h g" style="font-size:150px">This one doesn't.</div></div>
-  <div class="cap" id="c3" style="top:120px"><div class="h" style="font-size:150px"><span class="w" id="w1">Polls.</span> <span class="w g" id="w2">Posts.</span> <span class="w" id="w3">Chats.</span></div></div>
-  <div class="cap" id="c4" style="top:110px"><div class="h" style="font-size:120px">Copied to <span class="g">every peer.</span></div><div class="s" style="font-size:40px;margin-top:22px">No central server. Nothing to pull.</div></div>
+  <div class="cap" id="c3" style="top:120px"><div class="h" style="font-size:150px"><span class="w" id="w1">Posts.</span> <span class="w g" id="w2">Polls.</span> <span class="w" id="w3">Chats.</span></div></div>
+  <div class="cap" id="c4" style="top:110px"><div class="h" style="font-size:120px">Copied to <span class="g">every peer.</span></div><div class="s" style="font-size:40px;margin-top:22px">No central server. Run your own relay, or skip relays entirely.</div></div>
   <div class="cap" id="c5" style="top:690px"><div class="h" style="font-size:230px;letter-spacing:-0.05em">Echo</div></div>
 
-  <div class="cap" id="f1" style="top:110px"><div class="h" style="font-size:132px">No ads. <span class="g">Ever.</span></div><div class="s" style="font-size:40px;margin-top:20px">No tracking. No data sold. No feed algorithm.</div></div>
-  <div class="cap" id="f2" style="top:110px"><div class="h" style="font-size:132px">Bots <span class="g">can't vote.</span></div><div class="s" style="font-size:40px;margin-top:20px">Proof-of-work and one signed vote per person.</div></div>
-  <div class="cap" id="f3" style="top:110px"><div class="h" style="font-size:132px">Every vote, <span class="g">signed.</span></div><div class="s" style="font-size:40px;margin-top:20px">Change one, and the chain breaks. Anyone can check.</div></div>
-  <div class="cap" id="f4" style="top:110px"><div class="h" style="font-size:132px"><span class="g">Encrypted.</span> End to end.</div><div class="s" style="font-size:40px;margin-top:20px">AES-256-GCM. Your keys never leave your device.</div></div>
-  <div class="cap" id="f5" style="top:110px"><div class="h" style="font-size:132px">Run your <span class="g">own relay.</span></div><div class="s" style="font-size:40px;margin-top:20px">Or skip relays, and go browser to browser.</div></div>
+  <div class="cap" id="f1" style="top:110px"><div class="h" style="font-size:132px">Post <span class="g">anything.</span></div><div class="s" style="font-size:40px;margin-top:20px">Text, photos, links. Signed by you, owned by you.</div></div>
+  <div class="cap" id="f2" style="top:110px"><div class="h" style="font-size:132px">Real <span class="g">discussions.</span></div><div class="s" style="font-size:40px;margin-top:20px">Threaded replies, in order. No algorithm burying them.</div></div>
+  <div class="cap" id="f3" style="top:110px"><div class="h" style="font-size:132px">Every post, <span class="g">signed.</span></div><div class="s" style="font-size:40px;margin-top:20px">Rewrite someone's post, and every app can tell.</div></div>
+  <div class="cap" id="f4" style="top:110px"><div class="h" style="font-size:132px">No ads. <span class="g">Ever.</span></div><div class="s" style="font-size:40px;margin-top:20px">No tracking. No data sold. Your feed, tuned by you.</div></div>
+  <div class="cap" id="f5" style="top:110px"><div class="h" style="font-size:132px">Bots <span class="g">can't vote.</span></div><div class="s" style="font-size:40px;margin-top:20px">Polls with proof-of-work and one signed vote per person.</div></div>
+  <div class="cap" id="f6" style="top:110px"><div class="h" style="font-size:132px"><span class="g">Encrypted</span> chats.</div><div class="s" style="font-size:40px;margin-top:20px">AES-256-GCM. Your keys never leave your device.</div></div>
 
   <div class="cap" id="c6" style="top:110px"><div class="h" style="font-size:118px">Nobody can <span class="g">switch it off.</span></div></div>
 
@@ -50,17 +51,14 @@
 
 <script type="module">
 import * as THREE from 'three';
-import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
 import { RoundedBoxGeometry } from 'three/addons/geometries/RoundedBoxGeometry.js';
-import { TextGeometry } from 'three/addons/geometries/TextGeometry.js';
-import { FontLoader } from 'three/addons/loaders/FontLoader.js';
 import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
 import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
 import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
 import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 // 120 BPM: beat 0.5s, bar 2s. Beat drop at 10s. 32s total.
-const W = 1920, H = 1080, DURATION = 32, BEAT = 0.5;
+const W = 1920, H = 1080, DURATION = 34, BEAT = 0.5;
 const GREEN = 0x3dff7a;
 
 const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
@@ -81,8 +79,24 @@ renderer.outputColorSpace = THREE.SRGBColorSpace;
 
 const scene = new THREE.Scene();
 const pmrem = new THREE.PMREMGenerator(renderer);
-scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-scene.environmentIntensity = 0.9;
+// A dark studio: near-black walls and a few dim strip lights, so reflections read as thin
+// highlights on the edges instead of a white wash.
+function studioEnv() {
+  const s = new THREE.Scene();
+  s.background = new THREE.Color(0x020302);
+  const strip = (w, h, hex, k, x, y, z) => {
+    const m = new THREE.Mesh(new THREE.PlaneGeometry(w, h), new THREE.MeshBasicMaterial({ color: new THREE.Color(hex).multiplyScalar(k), side: THREE.DoubleSide }));
+    m.position.set(x, y, z); m.lookAt(0, 0, 0); s.add(m);
+  };
+  strip(5, 1.6, 0xffffff, 0.55, 0, 6, 1);     // dim softbox overhead
+  strip(0.6, 9, 0x3dff7a, 0.85, -6, 0, 1.5);  // green strip, left
+  strip(0.3, 9, 0xdfffe9, 0.85, 6, 0.5, -2);  // thin cool strip, right
+  strip(0.25, 7, 0x3dff7a, 0.45, 2, 0, 6);    // faint green kicker in front
+  strip(10, 3, 0x0a1a10, 1, 0, -6, 0);        // dark green floor bounce
+  return pmrem.fromScene(s, 0.015).texture;
+}
+scene.environment = studioEnv();
+scene.environmentIntensity = 1.0;
 
 // background: soft dark radial gradient
 {
@@ -101,22 +115,22 @@ const composer = new EffectComposer(renderer, rt);
 composer.setPixelRatio(1);
 composer.setSize(W, H);
 composer.addPass(new RenderPass(scene, camera));
-const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.55, 0.55, 0.82);
+const bloom = new UnrealBloomPass(new THREE.Vector2(W, H), 0.45, 0.5, 0.9);
 composer.addPass(bloom);
 composer.addPass(new OutputPass());
 
 // key and rim lights on top of the environment
-const key = new THREE.DirectionalLight(0xffffff, 1.4); key.position.set(3, 4, 5); scene.add(key);
-const rim = new THREE.DirectionalLight(0x9dffc4, 2.2); rim.position.set(-4, 2, -3); scene.add(rim);
+const key = new THREE.DirectionalLight(0xe8fff0, 0.7); key.position.set(3, 4, 5); scene.add(key);
+const rim = new THREE.DirectionalLight(0x7dffb0, 2.4); rim.position.set(-4, 2, -3); scene.add(rim);
 
 // ---------- materials ----------
-const titanium = new THREE.MeshPhysicalMaterial({ color: 0x3a3f3c, metalness: 1, roughness: 0.28, clearcoat: 0.4 });
-const blackGlass = new THREE.MeshPhysicalMaterial({ color: 0x020302, metalness: 0, roughness: 0.04, clearcoat: 1, clearcoatRoughness: 0.02 });
-const greenMetal = new THREE.MeshPhysicalMaterial({ color: GREEN, metalness: 0.75, roughness: 0.18, clearcoat: 1, clearcoatRoughness: 0.05, emissive: GREEN, emissiveIntensity: 0.08 });
-const chrome = new THREE.MeshPhysicalMaterial({ color: 0xaab5ae, metalness: 1, roughness: 0.12, clearcoat: 1, emissive: GREEN, emissiveIntensity: 0 });
-const greenGlass = new THREE.MeshPhysicalMaterial({ color: GREEN, metalness: 0.1, roughness: 0.08, clearcoat: 1, transparent: true, opacity: 0.88, emissive: GREEN, emissiveIntensity: 0.25 });
-const greyPlastic = new THREE.MeshPhysicalMaterial({ color: 0x8b918d, metalness: 0.2, roughness: 0.35, clearcoat: 0.6, transparent: true });
-const botRed = new THREE.MeshPhysicalMaterial({ color: 0xff5a4f, metalness: 0.3, roughness: 0.2, clearcoat: 1, emissive: 0xff3b30, emissiveIntensity: 0.5, transparent: true });
+const titanium = new THREE.MeshPhysicalMaterial({ color: 0x4a504c, metalness: 1, roughness: 0.32, clearcoat: 0.15 });
+const blackGlass = new THREE.MeshPhysicalMaterial({ color: 0x020302, metalness: 0, roughness: 0.08, clearcoat: 0.6, clearcoatRoughness: 0.08 });
+const greenMetal = new THREE.MeshPhysicalMaterial({ color: GREEN, metalness: 0.55, roughness: 0.26, clearcoat: 0.35, clearcoatRoughness: 0.2, emissive: GREEN, emissiveIntensity: 0.14 });
+const chrome = new THREE.MeshPhysicalMaterial({ color: 0x7f8a84, metalness: 1, roughness: 0.22, clearcoat: 0.3, emissive: GREEN, emissiveIntensity: 0 });
+const greenGlass = new THREE.MeshPhysicalMaterial({ color: GREEN, metalness: 0.1, roughness: 0.15, clearcoat: 0.4, transparent: true, opacity: 0.88, emissive: GREEN, emissiveIntensity: 0.25 });
+const greyPlastic = new THREE.MeshPhysicalMaterial({ color: 0xa3aba6, metalness: 0.15, roughness: 0.4, clearcoat: 0.25, transparent: true });
+const botRed = new THREE.MeshPhysicalMaterial({ color: 0xff5a4f, metalness: 0.3, roughness: 0.25, clearcoat: 0.3, emissive: 0xff3b30, emissiveIntensity: 0.5, transparent: true });
 
 function roundedRectShape(w, h, r) {
   const s = new THREE.Shape(), x = -w / 2, y = -h / 2;
@@ -149,7 +163,7 @@ const phone = new THREE.Group();
   const sg = new THREE.ShapeGeometry(roundedRectShape(PW - 0.05, PH - 0.05, 0.11), 24); planarUV(sg);
   const screen = new THREE.Mesh(sg, screenMat); screen.position.z = PD / 2 + PB + 0.0016; phone.add(screen);
   const glassTop = new THREE.Mesh(new THREE.ShapeGeometry(roundedRectShape(PW + 0.016, PH + 0.016, 0.135), 24),
-    new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.06, roughness: 0.02, clearcoat: 1, metalness: 0 }));
+    new THREE.MeshPhysicalMaterial({ color: 0xffffff, transparent: true, opacity: 0.025, roughness: 0.05, clearcoat: 0.5, metalness: 0 }));
   glassTop.position.z = PD / 2 + PB + 0.0024; phone.add(glassTop);
   // camera bump on the back
   const bump = new THREE.Mesh(new RoundedBoxGeometry(0.34, 0.34, 0.03, 4, 0.06), blackGlass);
@@ -167,48 +181,87 @@ const phone = new THREE.Group();
 }
 scene.add(phone);
 
+// little illustrated "photos" for posts
+function drawPhoto(c, x, y, w, h, kind, r = 24) {
+  c.save();
+  c.beginPath(); c.roundRect(x, y, w, h, r); c.clip();
+  if (kind === 'sunset') {
+    const g = c.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, '#2b1b4a'); g.addColorStop(0.55, '#e0633f'); g.addColorStop(1, '#f6b35b');
+    c.fillStyle = g; c.fillRect(x, y, w, h);
+    c.fillStyle = '#ffe3a1'; c.beginPath(); c.arc(x + w * 0.62, y + h * 0.62, h * 0.18, 0, Math.PI * 2); c.fill();
+    c.fillStyle = '#3a1d2e';
+    c.beginPath(); c.moveTo(x, y + h); c.lineTo(x, y + h * 0.7); c.lineTo(x + w * 0.25, y + h * 0.5); c.lineTo(x + w * 0.45, y + h * 0.75); c.lineTo(x + w * 0.7, y + h * 0.55); c.lineTo(x + w, y + h * 0.78); c.lineTo(x + w, y + h); c.fill();
+    c.fillStyle = '#1d0f1a';
+    c.beginPath(); c.moveTo(x, y + h); c.lineTo(x, y + h * 0.86); c.lineTo(x + w * 0.35, y + h * 0.78); c.lineTo(x + w * 0.6, y + h * 0.9); c.lineTo(x + w, y + h * 0.82); c.lineTo(x + w, y + h); c.fill();
+  } else {
+    const g = c.createLinearGradient(0, y, 0, y + h);
+    g.addColorStop(0, '#05101c'); g.addColorStop(1, '#11324a');
+    c.fillStyle = g; c.fillRect(x, y, w, h);
+    const rr = n => { const v = Math.sin(n * 127.1 + 311.7) * 43758.5453; return v - Math.floor(v); };
+    c.fillStyle = '#dff6ff';
+    for (let i = 0; i < 40; i++) c.fillRect(x + rr(i) * w, y + rr(i + 50) * h * 0.45, 2.5, 2.5);
+    for (let i = 0; i < 12; i++) {
+      const bw = w / 12, bh = h * (0.25 + rr(i + 9) * 0.45), bx = x + i * bw;
+      c.fillStyle = '#081620'; c.fillRect(bx, y + h - bh, bw - 4, bh);
+      c.fillStyle = 'rgba(61,255,122,.75)';
+      for (let j = 0; j < 8; j++) if (rr(i * 13 + j) > 0.55) c.fillRect(bx + 8 + (j % 2) * (bw / 2 - 6), y + h - bh + 14 + Math.floor(j / 2) * 22, 8, 10);
+    }
+  }
+  c.restore();
+}
+
+function avatar(c, x, y, r, col, name) {
+  c.fillStyle = col; c.beginPath(); c.arc(x, y, r, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#04120a'; c.font = `800 ${Math.round(r * 0.95)}px Inter`; c.textAlign = 'center'; c.textBaseline = 'middle';
+  c.fillText(name[0].toUpperCase(), x, y + 1); c.textAlign = 'left'; c.textBaseline = 'alphabetic';
+}
+
 function drawScreen(t) {
   const c = screenCanvas.getContext('2d'), w = 720, h = 1500;
   c.fillStyle = '#060907'; c.fillRect(0, 0, w, h);
-  const glow = c.createRadialGradient(360, 300, 0, 360, 300, 700); glow.addColorStop(0, 'rgba(61,255,122,.16)'); glow.addColorStop(1, 'rgba(61,255,122,0)');
+  const glow = c.createRadialGradient(360, 200, 0, 360, 200, 700); glow.addColorStop(0, 'rgba(61,255,122,.12)'); glow.addColorStop(1, 'rgba(61,255,122,0)');
   c.fillStyle = glow; c.fillRect(0, 0, w, h);
+  // status bar + island
   c.fillStyle = '#f5f5f7'; c.font = '600 34px Inter'; c.fillText('9:41', 70, 78);
   c.fillRect(600, 56, 52, 24); c.fillStyle = '#060907'; c.fillRect(604, 60, 44, 16); c.fillStyle = '#3dff7a'; c.fillRect(606, 62, 36, 12);
   c.fillStyle = '#000'; c.beginPath(); c.roundRect(270, 34, 180, 54, 27); c.fill();
   // header
   c.fillStyle = '#3dff7a';
-  [[0, 34], [22, 54], [44, 76]].forEach(([x, hh]) => { c.beginPath(); c.roundRect(64 + x, 210 - hh, 14, hh, 4); c.fill(); });
-  c.beginPath(); c.arc(115, 124, 8, 0, Math.PI * 2); c.fill();
-  c.fillStyle = '#f5f5f7'; c.font = '800 64px "Inter Display"'; c.fillText('Echo', 150, 208);
-  c.fillStyle = '#86868b'; c.font = '500 28px Inter'; c.fillText('Your network · 29 peers synced', 66, 262);
-  // poll card
-  c.fillStyle = '#0f1512'; c.beginPath(); c.roundRect(40, 300, 640, 520, 36); c.fill();
-  c.strokeStyle = 'rgba(61,255,122,.25)'; c.lineWidth = 2; c.stroke();
-  c.fillStyle = '#86868b'; c.font = '600 24px Inter'; c.fillText('POLL · 1,204 VOTES · SIGNED', 80, 360);
-  c.fillStyle = '#f5f5f7'; c.font = '700 44px "Inter Display"'; c.fillText('Pineapple on pizza?', 80, 420);
-  const opts = [['Yes', .62], ['No', .31], ['Only ironically', .07]];
-  const fill = outCubic(prog(t, 4.4, 1.4)) + (t >= 22 ? 0 : 0);
-  opts.forEach(([n, v], i) => {
-    const y = 470 + i * 104;
-    c.fillStyle = '#18201c'; c.beginPath(); c.roundRect(80, y, 560, 76, 20); c.fill();
-    c.fillStyle = i === 0 ? '#3dff7a' : 'rgba(61,255,122,.32)'; c.beginPath(); c.roundRect(80, y, Math.max(40, 560 * v * fill), 76, 20); c.fill();
-    c.fillStyle = i === 0 ? '#03140a' : '#f5f5f7'; c.font = '700 32px Inter'; c.fillText(n, 106, y + 49);
-    c.fillStyle = '#f5f5f7'; c.textAlign = 'right'; c.fillText(Math.round(v * 100 * fill) + '%', 614, y + 49); c.textAlign = 'left';
+  [[0, 30], [20, 48], [40, 66]].forEach(([x, hh]) => { c.beginPath(); c.roundRect(52 + x, 196 - hh, 13, hh, 4); c.fill(); });
+  c.beginPath(); c.arc(98, 120, 7, 0, Math.PI * 2); c.fill();
+  c.fillStyle = '#f5f5f7'; c.font = '800 58px "Inter Display"'; c.fillText('Echo', 130, 194);
+  c.fillStyle = '#86868b'; c.font = '500 26px Inter'; c.fillText('29 peers synced', 470, 190);
+  // tabs
+  [['Following', 40, 190, true], ['This relay', 246, 180, false], ['Explore', 442, 150, false]].forEach(([n, x, bw, on]) => {
+    c.fillStyle = on ? '#3dff7a' : '#141a17'; c.beginPath(); c.roundRect(x, 232, bw, 56, 28); c.fill();
+    c.fillStyle = on ? '#03140a' : '#c7c7cc'; c.font = '700 26px Inter'; c.textAlign = 'center'; c.fillText(n, x + bw / 2, 269); c.textAlign = 'left';
   });
-  // feed cards
-  const posts = [['swift-bridge-vulture', 'Release date announced: 2 Oct'], ['quiet-river-fox', 'Our relay just passed 30 peers']];
-  posts.forEach(([u, txt], i) => {
-    const y = 860 + i * 230;
-    c.fillStyle = '#0f1512'; c.beginPath(); c.roundRect(40, y, 640, 200, 32); c.fill();
-    c.fillStyle = '#3dff7a'; c.beginPath(); c.arc(100, y + 62, 30, 0, Math.PI * 2); c.fill();
-    c.fillStyle = '#03140a'; c.font = '800 30px Inter'; c.textAlign = 'center'; c.fillText(u[0].toUpperCase(), 100, y + 73); c.textAlign = 'left';
-    c.fillStyle = '#f5f5f7'; c.font = '700 30px Inter'; c.fillText(u, 150, y + 56);
-    c.fillStyle = '#3dff7a'; c.font = '600 22px Inter'; c.fillText('✓ signature valid', 150, y + 90);
-    c.fillStyle = '#d2d2d7'; c.font = '500 32px Inter'; c.fillText(txt, 70, y + 158);
+  // post 1: photo post
+  c.fillStyle = '#0d1310'; c.beginPath(); c.roundRect(28, 314, 664, 640, 34); c.fill();
+  avatar(c, 84, 370, 30, '#3dff7a', 's');
+  c.fillStyle = '#f5f5f7'; c.font = '700 29px Inter'; c.fillText('swift-bridge-vulture', 128, 362);
+  c.fillStyle = '#3dff7a'; c.font = '600 22px Inter'; c.fillText('2h · ✓ signed', 128, 394);
+  c.fillStyle = '#f5f5f7'; c.font = '600 34px Inter'; c.fillText('Dual Protocol drops 2 Oct. 🎮', 56, 456);
+  drawPhoto(c, 56, 486, 608, 380, 'sunset');
+  c.fillStyle = '#a1a1a6'; c.font = '600 26px Inter'; c.fillText('▲ 1.2k      💬 214      ↗ Share', 60, 918);
+  // post 2: text post with a poll
+  c.fillStyle = '#0d1310'; c.beginPath(); c.roundRect(28, 978, 664, 340, 34); c.fill();
+  avatar(c, 84, 1034, 30, '#7dd3fc', 'q');
+  c.fillStyle = '#f5f5f7'; c.font = '700 29px Inter'; c.fillText('quiet-river-fox', 128, 1026);
+  c.fillStyle = '#3dff7a'; c.font = '600 22px Inter'; c.fillText('5h · ✓ signed', 128, 1058);
+  c.fillStyle = '#f5f5f7'; c.font = '600 32px Inter'; c.fillText('Where should the next meetup be?', 56, 1116);
+  const fill = outCubic(prog(t, 4.4, 1.4));
+  [['Berlin', 0.58], ['Kyiv', 0.42]].forEach(([n, v], i) => {
+    const y = 1146 + i * 76;
+    c.fillStyle = '#18201c'; c.beginPath(); c.roundRect(56, y, 608, 60, 18); c.fill();
+    c.fillStyle = i === 0 ? '#3dff7a' : 'rgba(61,255,122,.32)'; c.beginPath(); c.roundRect(56, y, Math.max(36, 608 * v * fill), 60, 18); c.fill();
+    c.fillStyle = i === 0 ? '#03140a' : '#f5f5f7'; c.font = '700 28px Inter'; c.fillText(n, 80, y + 40);
+    c.fillStyle = '#f5f5f7'; c.textAlign = 'right'; c.fillText(Math.round(v * 100 * fill) + '%', 640, y + 40); c.textAlign = 'left';
   });
   // dock
-  c.fillStyle = 'rgba(28,34,31,.95)'; c.beginPath(); c.roundRect(110, 1340, 500, 100, 50); c.fill();
-  ['#3dff7a', '#86868b', '#86868b', '#86868b'].forEach((col, i) => { c.fillStyle = col; c.beginPath(); c.arc(190 + i * 113, 1390, 15, 0, Math.PI * 2); c.fill(); });
+  c.fillStyle = 'rgba(28,34,31,.95)'; c.beginPath(); c.roundRect(110, 1350, 500, 96, 48); c.fill();
+  ['#3dff7a', '#86868b', '#86868b', '#86868b'].forEach((col, i) => { c.fillStyle = col; c.beginPath(); c.arc(190 + i * 113, 1398, 15, 0, Math.PI * 2); c.fill(); });
   screenTex.needsUpdate = true;
 }
 
@@ -332,6 +385,71 @@ const lock = new THREE.Group();
 lock.position.y = -0.35;
 scene.add(lock);
 
+// ---------- floating post cards ----------
+const PX = 600; // canvas pixels per world unit
+const cardBody = new THREE.MeshPhysicalMaterial({ color: 0x0b100d, metalness: 0.3, roughness: 0.35, clearcoat: 0.3, clearcoatRoughness: 0.2 });
+
+function drawPost(c, w, h, p) {
+  c.clearRect(0, 0, w, h);
+  c.fillStyle = '#0c120f'; c.beginPath(); c.roundRect(0, 0, w, h, 40); c.fill();
+  c.strokeStyle = 'rgba(61,255,122,.22)'; c.lineWidth = 3; c.stroke();
+  const k = p.compact ? 1.15 : 1, pad = 44 * k;
+  avatar(c, pad + 34 * k, pad + 34 * k, 34 * k, p.color, p.user);
+  c.fillStyle = '#f5f5f7'; c.font = `700 ${Math.round(34 * k)}px Inter`; c.fillText(p.user, pad + 86 * k, pad + 26 * k);
+  c.fillStyle = '#3dff7a'; c.font = `600 ${Math.round(26 * k)}px Inter`; c.fillText(`${p.time || '1h'} · ✓ signed`, pad + 86 * k, pad + 64 * k);
+  let y = pad + 136 * k;
+  c.fillStyle = '#f5f5f7'; c.font = `600 ${Math.round(44 * k)}px Inter`;
+  for (const line of p.text) { c.fillText(line, pad, y); y += 58 * k; }
+  if (p.photo) { drawPhoto(c, pad, y - 22 * k, w - pad * 2, p.photoH, p.photo, 26); y += p.photoH; }
+  if (p.stats) { c.fillStyle = '#a1a1a6'; c.font = `600 ${Math.round(30 * k)}px Inter`; c.fillText(p.stats, pad, h - pad + 4); }
+}
+
+function makeCard(wu, hu, post) {
+  const cv = document.createElement('canvas'); cv.width = Math.round(wu * PX); cv.height = Math.round(hu * PX);
+  drawPost(cv.getContext('2d'), cv.width, cv.height, post);
+  const tex = new THREE.CanvasTexture(cv); tex.colorSpace = THREE.SRGBColorSpace; tex.anisotropy = 8;
+  const g = new THREE.Group();
+  g.add(new THREE.Mesh(new RoundedBoxGeometry(wu, hu, 0.05, 4, 0.05), cardBody));
+  const fg = new THREE.ShapeGeometry(roundedRectShape(wu - 0.01, hu - 0.01, 0.065), 16); planarUV(fg);
+  const face = new THREE.Mesh(fg, new THREE.MeshBasicMaterial({ map: tex, toneMapped: false, transparent: true }));
+  face.position.z = 0.027; g.add(face);
+  g.userData.face = face;
+  return g;
+}
+
+const cards = new THREE.Group();
+const CARD_W = 1.25;
+const fanPosts = [
+  { h: 1.55, post: { user: 'swift-bridge-vulture', color: '#3dff7a', time: '2h', text: ['Dual Protocol drops', '2 Oct. 🎮'], photo: 'sunset', photoH: 380, stats: '▲ 1.2k   💬 214' } },
+  { h: 1.0, post: { user: 'quiet-river-fox', color: '#7dd3fc', time: '5h', text: ['Our relay just passed', '30 peers. Nobody can', 'delete this post.', 'Not even me.'], stats: '▲ 412   💬 88' } },
+  { h: 1.4, post: { user: 'moss-lantern', color: '#f9a8d4', time: '1d', text: ['Meetup photo dump 📸'], photo: 'night', photoH: 400, stats: '▲ 960   💬 131' } },
+  { h: 1.0, post: { user: 'paper-comet', color: '#fde68a', time: '3h', text: ['Made a space for', 'film photography.', 'Come lurk, or post', 'your best roll.'], stats: '▲ 233   💬 47' } },
+];
+const FAN = [[-1.98, 0.05, -0.25, 0.3], [-0.66, -0.08, 0.05, 0.1], [0.66, 0.06, 0.05, -0.1], [1.98, -0.06, -0.25, -0.3]];
+const fanCards = fanPosts.map(({ h, post }) => { const cd = makeCard(CARD_W, h, post); cards.add(cd); return cd; });
+scene.add(cards);
+
+// ---------- a threaded discussion ----------
+const thread = new THREE.Group();
+const threadSpec = [
+  { w: 2.9, h: 0.66, pos: [0, 1.0, 0], post: { user: 'paper-comet', color: '#fde68a', time: '3h', text: ['Should the feed just be in order?'], compact: true } },
+  { w: 2.5, h: 0.6, pos: [0.3, 0.22, 0.12], post: { user: 'quiet-river-fox', color: '#7dd3fc', time: '3h', text: ['It is here. Ranking runs on your device.'], compact: true } },
+  { w: 2.2, h: 0.6, pos: [0.75, -0.52, 0.24], post: { user: 'swift-bridge-vulture', color: '#3dff7a', time: '2h', text: ["Finally, a feed that doesn't gaslight me."], compact: true } },
+];
+const threadCards = threadSpec.map(sp => { const cd = makeCard(sp.w, sp.h, sp.post); cd.position.set(...sp.pos); thread.add(cd); return cd; });
+// reply lines, the way threaded comments are drawn
+const lineMat = new THREE.MeshBasicMaterial({ color: GREEN, toneMapped: false, transparent: true, opacity: 0.8 });
+function bar(x1, y1, x2, y2, z) {
+  const len = Math.hypot(x2 - x1, y2 - y1), m = new THREE.Mesh(new THREE.BoxGeometry(len, 0.022, 0.022), lineMat);
+  m.position.set((x1 + x2) / 2, (y1 + y2) / 2, z); m.rotation.z = Math.atan2(y2 - y1, x2 - x1); return m;
+}
+const threadLines = [
+  bar(-1.2, 0.67, -1.2, 0.22, 0.06), bar(-1.2, 0.22, -0.95, 0.22, 0.06),   // parent -> reply 1
+  bar(-0.6, -0.08, -0.6, -0.52, 0.18), bar(-0.6, -0.52, -0.35, -0.52, 0.18), // reply 1 -> nested reply
+];
+threadLines.forEach(l => thread.add(l));
+scene.add(thread);
+
 // ---------- captions ----------
 const $ = id => document.getElementById(id);
 function cap(id, t, t0, t1, opts = {}) {
@@ -350,31 +468,35 @@ function word(id, t, t0) {
 }
 
 // ---------- the timeline ----------
-function hideAll() { phone.visible = logo.visible = net.visible = adGroup.visible = poll.visible = chain.visible = lock.visible = false; }
+// 0-10 phone reveal + globe · 10 drop: logo · 12-24 six features, 2s each · 24-28 hero phone · 28-34 end card
+function hideAll() { phone.visible = logo.visible = net.visible = adGroup.visible = poll.visible = chain.visible = lock.visible = cards.visible = thread.visible = false; }
 
 function render(t) {
   hideAll();
   scene.environmentRotation.set(0, 0, 0);
-  bloom.strength = 0.55;
+  bloom.strength = 0.45;
+  // the opening reveal needs extra light on the phone's edges, then settles to the normal studio level
+  scene.environmentIntensity = t < 6 ? lerp(2.6, 1.0, prog(t, 3.5, 2.5)) : 1.0;
+  // and a key light that sweeps across the back of the phone while it turns
+  if (t < 6) { key.intensity = lerp(4.5, 0.7, prog(t, 4, 2)); key.position.set(lerp(-6, 6, inOutCubic(prog(t, 0, 4.5))), 2.5, -1.5 + 6 * prog(t, 2, 3)); }
+  else { key.intensity = 0.7; key.position.set(3, 4, 5); }
   const cam = (x, y, z, lx = 0, ly = 0, lz = 0) => { camera.position.set(x, y, z); camera.lookAt(lx, ly, lz); };
 
-  // phone: 0-10s, and the hero shot 22-26s
-  if (t < 10 || (t >= 22 && t < 26)) {
+  // phone: 0-10s, and the hero shot 24-28s
+  if (t < 10 || (t >= 24 && t < 28)) {
     phone.visible = true;
     drawScreen(t);
     phone.scale.setScalar(1); phone.position.set(0, 0, 0);
     if (t < 10) {
-      const on = outCubic(prog(t, 4.0, 0.6));
-      screenMat.color.setScalar(on);
+      screenMat.color.setScalar(outCubic(prog(t, 4.0, 0.6)));
       // a slow reveal: from the back, edge-on, turning to face us
-      const ry = lerp(-2.7, 0.22, inOutCubic(prog(t, 0, 7.5)));
-      phone.rotation.set(lerp(0.35, 0.08, prog(t, 0, 7)), ry, lerp(0.18, 0, prog(t, 0, 7)));
+      phone.rotation.set(lerp(0.35, 0.08, prog(t, 0, 7)), lerp(-2.7, 0.22, inOutCubic(prog(t, 0, 7.5))), lerp(0.18, 0, prog(t, 0, 7)));
       phone.position.y = -0.42 + Math.sin(t * 1.3) * 0.02;
       scene.environmentRotation.y = t * 0.45;
       if (t >= 8) {
         const k = inOutCubic(prog(t, 8, 1.6));
         phone.scale.setScalar(lerp(1, 0.22, k));
-        phone.position.y = lerp(-0.42, 0, k); net.position.y = 0;
+        phone.position.y = lerp(-0.42, 0, k);
         phone.rotation.y = 0.22 + k * 1.2;
         net.visible = true;
         net.rotation.set(0.25, t * 0.25, 0);
@@ -386,7 +508,7 @@ function render(t) {
       const orb = t < 8 ? lerp(-0.25, 0.08, prog(t, 0, 8)) : 0.08 + 0.35 * inOutCubic(prog(t, 8, 2));
       cam(Math.sin(orb) * dz, t < 8 ? 0.15 : lerp(0.15, 1.2, prog(t, 8, 2)), Math.cos(orb) * dz, 0, t < 8 ? -0.05 : lerp(-0.05, 0.75, inOutCubic(prog(t, 8, 1.2))), 0);
     } else {
-      const lt = t - 22;
+      const lt = t - 24;
       screenMat.color.setScalar(1);
       phone.rotation.set(0.06, lerp(0.55, -0.3, inOutCubic(prog(lt, 0, 4))), 0);
       phone.position.y = -0.27 + Math.sin(t * 1.3) * 0.02;
@@ -400,18 +522,68 @@ function render(t) {
     const lt = t - 10;
     logo.visible = true;
     logo.position.set(0, 0.45, 0);
-    const k = outBack(prog(lt, 0, 0.7));
-    logo.scale.setScalar(k / 230);
+    logo.scale.setScalar(outBack(prog(lt, 0, 0.7)) / 230);
     logo.rotation.set(0, lerp(-Math.PI * 1.15, 0.0, outExpo(prog(lt, 0, 1.2))) + Math.sin(lt * 1.5) * 0.08, 0);
     scene.environmentRotation.y = -1.6 + lt * 1.8;
-    bloom.strength = 0.7;
+    bloom.strength = 0.6;
     cam(0, 0.3, 6, 0, 0.1, 0);
   }
 
-  // features: 12-22s
-  const f = (a) => t >= a && t < a + 2;
+  const f = a => t >= a && t < a + 2;
+  // 12-14  Post anything: cards fly in from depth and fan out
   if (f(12)) {
     const lt = t - 12;
+    cards.visible = true;
+    fanCards.forEach((cd, i) => {
+      const k = outExpo(prog(lt, 0.08 + i * 0.14, 0.8));
+      const [x, y, z, ry] = FAN[i];
+      cd.position.set(lerp(0, x, k), lerp(-1.6, y, k) + Math.sin(t * 1.6 + i) * 0.03 - 0.2, lerp(-4, z, k));
+      cd.rotation.set(lerp(0.6, 0.04, k), lerp(0, ry, k), lerp(0.25 * (i - 1.5), 0, k));
+      cd.userData.face.material.opacity = clamp(k * 1.4);
+    });
+    cards.rotation.y = lerp(0.12, -0.08, inOutCubic(lt / 2));
+    scene.environmentRotation.y = lt * 0.6;
+    cam(0, 0.4, 6.1, 0, 0.42, 0);
+  }
+  // 14-16  Real discussions: a thread builds reply by reply, on the beat
+  if (f(14)) {
+    const lt = t - 14;
+    thread.visible = true;
+    threadCards.forEach((cd, i) => {
+      const k = outBack(prog(lt, i * BEAT * 0.9, 0.35));
+      const base = threadSpec[i].pos;
+      cd.position.set(base[0] - (1 - k) * 0.6, base[1], base[2] + (1 - outCubic(prog(lt, i * BEAT * 0.9, 0.5))) * 0.8);
+      cd.scale.setScalar(Math.max(0.001, k));
+      cd.userData.face.material.opacity = clamp(k);
+    });
+    lineMat.opacity = 0.8 * prog(lt, 0.4, 0.6);
+    thread.rotation.set(0.05, lerp(-0.38, -0.05, inOutCubic(lt / 2)), 0);
+    thread.position.y = -0.32;
+    scene.environmentRotation.y = lt * 0.5;
+    cam(0, 0.3, 7.4, 0, 0.35, 0);
+  }
+  // 16-18  Every post, signed: chain links light up, one gets tampered with
+  if (f(16)) {
+    const lt = t - 16;
+    chain.visible = true;
+    chain.rotation.set(0.25, -0.5 + lt * 0.12, 0);
+    links.forEach((l, i) => {
+      const lit = prog(lt, 0.1 + i * 0.09, 0.15) * (1 - prog(lt, 0.4 + i * 0.09, 0.6) * 0.7);
+      l.material.emissive.setHex(GREEN); l.material.emissiveIntensity = lit * 0.35;
+      l.position.y = 0;
+      if (i === 5 && lt > 1.15) {
+        const k = outBack(prog(lt, 1.15, 0.35));
+        l.material.emissive.setHex(0xff3b30); l.material.emissiveIntensity = 0.5;
+        l.position.y = k * 0.45;
+      }
+    });
+    scene.environmentRotation.y = lt * 0.7;
+    bloom.strength = 0.35;
+    cam(lerp(-0.8, 0.8, lt / 2), 1.1, 8.6, 0, 0.55, 0);
+  }
+  // 18-20  No ads: the letters fall apart
+  if (f(18)) {
+    const lt = t - 18;
     adGroup.visible = true;
     const split = outCubic(prog(lt, 0.75, 1.0)), drop = Math.pow(prog(lt, 0.75, 1.1), 2);
     adA.position.set(-0.78 - split * 1.2, -0.55 - drop * 3, 0); adA.rotation.set(drop * 1.2, lt * 0.2, split * 0.9);
@@ -421,11 +593,11 @@ function render(t) {
     scene.environmentRotation.y = lt * 0.6;
     cam(0, 0.4, 7.6, 0, 0.45, 0);
   }
-  if (f(14)) {
-    const lt = t - 14;
+  // 20-22  Bots can't vote: poll bars rise, a bot gets bounced
+  if (f(20)) {
+    const lt = t - 20;
     poll.visible = true;
     barMeshes.forEach((m, i) => { m.scale.y = Math.max(0.001, outBack(prog(lt, 0.05 + i * 0.12, 0.5))); });
-    // the bot drops in on bar 3, then gets knocked out of frame
     const fall = prog(lt, 0.55, 0.3), kick = prog(lt, 0.9, 0.8);
     bot.position.set(0.85 + kick * 3.2, lerp(3.2, 0.42 + 0.21, fall * fall) + kick * 2.2 - kick * kick * 1.0, kick * 1.5);
     bot.rotation.set(kick * 4, kick * 3, kick * 2);
@@ -435,52 +607,25 @@ function render(t) {
     scene.environmentRotation.y = 0.8 + lt * 0.5;
     cam(0, 1.0, 8.2, 0, 0.55, 0);
   }
-  if (f(16)) {
-    const lt = t - 16;
-    chain.visible = true;
-    chain.rotation.set(0.25, -0.5 + lt * 0.12, 0);
-    links.forEach((l, i) => {
-      const lit = prog(lt, 0.1 + i * 0.09, 0.15) * (1 - prog(lt, 0.4 + i * 0.09, 0.6) * 0.75);
-      l.material.emissive.setHex(GREEN); l.material.emissiveIntensity = lit * 0.3;
-      l.position.y = 0;
-      if (i === 5 && lt > 1.15) { // tampered link: turns red and pops out
-        const k = outBack(prog(lt, 1.15, 0.35));
-        l.material.emissive.setHex(0xff3b30); l.material.emissiveIntensity = 0.45;
-        l.position.y = k * 0.45;
-      }
-    });
-    scene.environmentRotation.y = lt * 0.7;
-    bloom.strength = 0.35;
-    cam(lerp(-0.8, 0.8, lt / 2), 1.1, 8.6, 0, 0.55, 0);
-  }
-  if (f(18)) {
-    const lt = t - 18;
+  // 22-24  Encrypted chats: the padlock snaps shut
+  if (f(22)) {
+    const lt = t - 22;
     lock.visible = true;
     const close = outBack(prog(lt, 0.75, 0.25));
     lock.userData.shackle.position.y = lerp(0.62, 0.3, close);
     lock.userData.shackle.rotation.y = lerp(0.9, 0, close);
     lock.userData.keyGlow.material.color.setScalar(0.1 + 0.9 * prog(lt, 0.95, 0.2));
     lock.rotation.set(0.1, lerp(-0.6, 0.35, inOutCubic(lt / 2)), 0);
-    lock.scale.setScalar(1 + 0.04 * Math.exp(-Math.max(0, lt - 0.95) * 8) * (lt > 0.95 ? 1 : 0));
+    const snap = lt > 0.95 ? Math.exp(-(lt - 0.95) * 8) : 0;
+    lock.scale.setScalar(1 + 0.04 * snap);
     scene.environmentRotation.y = lt * 0.8;
-    bloom.strength = 0.6 + 0.5 * Math.exp(-Math.max(0, lt - 0.95) * 4) * (lt > 0.95 ? 1 : 0);
+    bloom.strength = 0.45 + 0.4 * (lt > 0.95 ? Math.exp(-(lt - 0.95) * 4) : 0);
     cam(0, 0.6, 7.6, 0, 0.55, 0);
   }
-  if (f(20)) {
-    const lt = t - 20;
-    net.visible = true; net.scale.setScalar(1);
-    net.rotation.set(0.2, 1.1 + lt * 0.3, 0);
-    updateNet(t, 19.0, 0.01);
-    youNode.visible = youRing.visible = true;
-    youRing.position.copy(NODE_POS[37]); youRing.lookAt(0, 0, 0);
-    const rp = (lt % 1);
-    youRing.scale.setScalar(1 + rp * 2.5); youRing.material.opacity = 1 - rp;
-    cam(0, 0.3, 11.0, 0, 1.15, 0);
-  }
 
-  // end card: 26-32s
-  if (t >= 26) {
-    const lt = t - 26;
+  // end card: 28-34s
+  if (t >= 28) {
+    const lt = t - 28;
     logo.visible = true;
     logo.position.set(0, 0.75, 0);
     logo.scale.setScalar(outBack(prog(lt, 0, 0.8)) * 0.62 / 230);
@@ -496,17 +641,17 @@ function render(t) {
   word('w1', t, 6.0); word('w2', t, 6.5); word('w3', t, 7.0);
   cap('c4', t, 8.2, 9.9);
   cap('c5', t, 10.55, 11.95, { blur: 30, rise: 0 });
-  cap('f1', t, 12.15, 13.95); cap('f2', t, 14.15, 15.95); cap('f3', t, 16.15, 17.95); cap('f4', t, 18.15, 19.95); cap('f5', t, 20.15, 21.95);
-  cap('c6', t, 22.3, 25.9);
-  cap('e1', t, 26.4, 99, { blur: 30, rise: 0 }); cap('e2', t, 27.0, 99); cap('e3', t, 27.6, 99);
+  for (let i = 1; i <= 6; i++) cap('f' + i, t, 10.15 + i * 2, 11.95 + i * 2);
+  cap('c6', t, 24.3, 27.9);
+  cap('e1', t, 28.4, 99, { blur: 30, rise: 0 }); cap('e2', t, 29.0, 99); cap('e3', t, 29.6, 99);
 
   // dip to black between cuts, flash on the drop, fade out at the end
   let dip = 0;
-  for (const c of [12, 14, 16, 18, 20, 22, 26]) dip = Math.max(dip, 1 - Math.abs(t - c) / 0.14);
-  dip = Math.max(dip, prog(t, 30.6, 1.3));
+  for (const c of [12, 14, 16, 18, 20, 22, 24, 28]) dip = Math.max(dip, 1 - Math.abs(t - c) / 0.14);
+  dip = Math.max(dip, prog(t, 32.6, 1.3));
   dip = Math.max(dip, 1 - prog(t, 0, 0.8));
   $('dip').style.opacity = clamp(dip).toFixed(3);
-  $('flash').style.opacity = (t >= 10 ? 0.85 * (1 - prog(t, 10, 0.35)) : 0).toFixed(3);
+  $('flash').style.opacity = (t >= 10 ? 0.7 * (1 - prog(t, 10, 0.35)) : 0).toFixed(3);
 
   composer.render();
 }

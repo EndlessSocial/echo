@@ -61,7 +61,7 @@ async function renderRange(port, from, to, dir) {
     }
     await browser.close(); srv.close(); return;
   }
-  const duration = 32;
+  const duration = await (async () => { const { browser, page } = await openPage(port); const d = await page.evaluate(() => window.DURATION); await browser.close(); return d; })();
   const total = Math.round(duration * FPS);
   const dir = fs.mkdtempSync(path.join(require('os').tmpdir(), 'echo3d-'));
   const per = Math.ceil(total / workers);
