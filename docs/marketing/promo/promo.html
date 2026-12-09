@@ -1,0 +1,467 @@
+<!DOCTYPE html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>Echo promo</title>
+<style>
+  html,body{margin:0;background:#000;overflow:hidden}
+  canvas{display:block;width:100vw;height:auto}
+</style>
+</head>
+<body>
+<canvas id="c" width="1920" height="1080"></canvas>
+<script>
+// Echo promo, no voiceover. Cut to 120 BPM: 1 beat = 0.5s, 1 bar = 2s, 16 bars = 32s.
+// render(t) is pure: same t gives the same frame, so the renderer can step frame by frame.
+const W = 1920, H = 1080, BEAT = 0.5, DURATION = 32;
+const G = '#3dff7a', G2 = '#9bd9ae', G3 = '#5f8a6c', BG = '#050806', INK = '#f3fff6', BAD = '#ff7a70';
+const c = document.getElementById('c'), ctx = c.getContext('2d');
+// easing can overshoot to tiny negatives; canvas throws on a negative radius
+const _arc = ctx.arc.bind(ctx);
+ctx.arc = (x, y, r, a0, a1, ccw) => _arc(x, y, Math.max(0, r), a0, a1, ccw);
+
+const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+const lerp = (a, b, k) => a + (b - a) * k;
+const outCubic = k => 1 - Math.pow(1 - clamp(k), 3);
+const outBack = k => { k = clamp(k); const s = 1.7; return 1 + (s + 1) * Math.pow(k - 1, 3) + s * Math.pow(k - 1, 2); };
+const inCubic = k => Math.pow(clamp(k), 3);
+const prog = (t, a, d) => clamp((t - a) / d);
+function rnd(n) { const x = Math.sin(n * 127.1 + 311.7) * 43758.5453; return x - Math.floor(x); }
+
+function font(size, weight = 800, mono = false) {
+  ctx.font = `${weight} ${size}px ${mono ? '"JetBrains Mono"' : '"Inter Display", Inter'}, sans-serif`;
+}
+
+// Text that slides up and fades in at t0, optionally out at t1.
+function say(t, str, x, y, o = {}) {
+  const { t0 = 0, t1 = 1e9, size = 120, weight = 800, color = INK, align = 'center', mono = false, rise = 50, dur = 0.28, spacing = -2 } = o;
+  if (t < t0 || t > t1 + 0.25) return;
+  const a = outCubic(prog(t, t0, dur)) * (1 - prog(t, t1, 0.22));
+  if (a <= 0) return;
+  ctx.save();
+  ctx.globalAlpha *= a;
+  font(size, weight, mono);
+  ctx.letterSpacing = spacing + 'px';
+  ctx.fillStyle = color;
+  ctx.textAlign = align;
+  ctx.textBaseline = 'middle';
+  const k = outBack(prog(t, t0, dur + 0.1));
+  ctx.fillText(str, x, y + rise * (1 - k));
+  ctx.restore();
+}
+
+function glow(x, y, r, a, col = '61,255,122') {
+  const g = ctx.createRadialGradient(x, y, 0, x, y, r);
+  g.addColorStop(0, `rgba(${col},${a})`);
+  g.addColorStop(1, `rgba(${col},0)`);
+  ctx.fillStyle = g;
+  ctx.fillRect(x - r, y - r, r * 2, r * 2);
+}
+
+function roundRect(x, y, w, h, r) { ctx.beginPath(); ctx.roundRect(x, y, w, h, r); }
+
+// beat pulse: 1 at each beat, decays fast
+function pulse(t, from = 0) { if (t < from) return 0; const p = ((t - from) % BEAT) / BEAT; return Math.exp(-p * 7); }
+
+// ---------- the Echo mark: three rising bars and a dot ----------
+function mark(cx, cy, s, t, t0, col = G) {
+  const hs = [112, 192, 272], xs = [120, 228, 336];
+  ctx.save();
+  ctx.translate(cx - 256 * s, cy - 256 * s);
+  ctx.scale(s, s);
+  ctx.fillStyle = col;
+  for (let i = 0; i < 3; i++) {
+    const k = outBack(prog(t, t0 + i * BEAT / 2, 0.3));
+    const h = hs[i] * k;
+    roundRect(xs[i], 412 - h, 56, h, 12); ctx.fill();
+  }
+  const kd = outBack(prog(t, t0 + 1.5 * BEAT, 0.35));
+  ctx.beginPath(); ctx.arc(256, 96, 28 * kd, 0, Math.PI * 2); ctx.fill();
+  ctx.restore();
+}
+
+// ---------- mesh of peers ----------
+const NODES = (() => {
+  const out = [];
+  for (let i = 0; i < 18; i++) {
+    const a = i * 2.399963 + 0.4, r = 60 + Math.sqrt(i) * 175;
+    out.push({ x: W / 2 + Math.cos(a) * r * 1.55, y: H / 2 + Math.sin(a) * r * 0.82, r: i === 0 ? 14 : 7 + rnd(i) * 4 });
+  }
+  return out;
+})();
+const EDGES = (() => {
+  const e = [];
+  for (let i = 1; i < NODES.length; i++) {
+    const d = NODES.slice(0, i).map((n, j) => [Math.hypot(n.x - NODES[i].x, n.y - NODES[i].y), j]).sort((a, b) => a[0] - b[0]);
+    e.push([d[0][1], i]); if (d[1]) e.push([d[1][1], i]);
+  }
+  return e;
+})();
+
+function mesh(t, t0, step, alpha = 1, packets = true) {
+  const born = i => t0 + i * step;
+  ctx.save();
+  ctx.globalAlpha *= alpha;
+  ctx.lineWidth = 2;
+  for (const [a, b] of EDGES) {
+    const k = outCubic(prog(t, born(b), 0.3));
+    if (k <= 0) continue;
+    const A = NODES[a], B = NODES[b];
+    ctx.strokeStyle = 'rgba(61,255,122,.32)';
+    ctx.beginPath(); ctx.moveTo(A.x, A.y); ctx.lineTo(lerp(A.x, B.x, k), lerp(A.y, B.y, k)); ctx.stroke();
+    if (packets && k >= 1) {
+      const p = ((t - born(b)) * 0.9 + rnd(a * 31 + b)) % 1;
+      ctx.fillStyle = '#fff';
+      ctx.fillRect(lerp(A.x, B.x, p) - 5, lerp(A.y, B.y, p) - 5, 10, 10);
+    }
+  }
+  NODES.forEach((n, i) => {
+    const lt = t - born(i);
+    if (lt < 0) return;
+    const k = outBack(clamp(lt / 0.3));
+    ctx.fillStyle = G;
+    ctx.beginPath(); ctx.arc(n.x, n.y, n.r * k, 0, Math.PI * 2); ctx.fill();
+    const rp = (lt % 1.6) / 1.6;
+    ctx.strokeStyle = `rgba(61,255,122,${0.8 * (1 - rp)})`;
+    ctx.beginPath(); ctx.arc(n.x, n.y, n.r + rp * 46, 0, Math.PI * 2); ctx.stroke();
+  });
+  ctx.restore();
+}
+
+// ---------- scenes ----------
+function sceneSwitch(t) {
+  // 0-4s  "Your community. Their server. Their off switch." then the switch flips.
+  const off = t >= 3.0;
+  ctx.save();
+  if (off) ctx.globalAlpha = 1 - prog(t, 3.05, 0.5);
+  say(t, 'Your community.', W / 2 - 220, 340, { t0: 0.0, size: 130, align: 'left', color: INK });
+  say(t, 'Their server.', W / 2 - 220, 500, { t0: 1.0, size: 130, align: 'left', color: G2 });
+  say(t, 'Their off switch.', W / 2 - 220, 660, { t0: 2.0, size: 130, align: 'left', color: G });
+  // the switch
+  const k = outBack(prog(t, 0.0, 0.4));
+  const sx = W / 2 - 600, sy = 500;
+  ctx.globalAlpha *= k;
+  const flip = outCubic(prog(t, 3.0, 0.12));
+  roundRect(sx - 110, sy - 60, 220, 120, 60);
+  ctx.fillStyle = off ? '#1b1f1c' : 'rgba(61,255,122,.25)'; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = off ? '#333' : G; ctx.stroke();
+  ctx.fillStyle = off ? '#555' : G;
+  ctx.beginPath(); ctx.arc(lerp(sx + 50, sx - 50, flip), sy, 44, 0, Math.PI * 2); ctx.fill();
+  say(t, off ? 'OFF' : 'ON', sx, sy + 110, { t0: 0, size: 36, weight: 700, color: off ? '#666' : G, mono: true, rise: 0, spacing: 4 });
+  ctx.restore();
+  if (t >= 3.0 && t < 3.12) { ctx.fillStyle = `rgba(255,255,255,${0.5 * (1 - prog(t, 3.0, 0.12))})`; ctx.fillRect(0, 0, W, H); }
+}
+
+function sceneGone(t) {
+  // 4-6s  a community vanishes; then one green dot.
+  const lines = ['r/your_hobby', '12 years of posts', '340,000 comments'];
+  lines.forEach((s, i) => {
+    const t0 = 3.6 + i * 0.25;
+    const fade = 1 - prog(t, 4.9 + i * 0.08, 0.1);
+    ctx.save();
+    ctx.globalAlpha = fade;
+    const jit = t > 4.75 ? (rnd(Math.floor(t * 30) + i) - 0.5) * 30 : 0;
+    say(t, s, W / 2 + jit, 400 + i * 90, { t0, size: 56, weight: 500, color: '#6b6b6b', mono: true, rise: 0 });
+    ctx.restore();
+  });
+  ctx.save();
+  ctx.globalAlpha = prog(t, 4.0, 0.2) * (1 - prog(t, 5.0, 0.15));
+  font(40, 700, true); ctx.fillStyle = BAD; ctx.textAlign = 'center';
+  ctx.fillText('[ removed ]', W / 2, 720);
+  ctx.restore();
+  // one dot
+  if (t >= 5.5) {
+    const k = outBack(prog(t, 5.5, 0.3));
+    glow(W / 2, H / 2, 160, 0.35 * k);
+    ctx.fillStyle = G; ctx.beginPath(); ctx.arc(W / 2, H / 2, 14 * k, 0, Math.PI * 2); ctx.fill();
+  }
+}
+
+function sceneMesh(t) {
+  // 6-10s  the dot multiplies into a network.
+  glow(W / 2, H / 2, 900, 0.12);
+  mesh(t, 5.5, 0.21, 1 - 0.75 * prog(t, 9.6, 0.4));
+  ctx.save();
+  ctx.fillStyle = 'rgba(5,8,6,.55)';
+  const bandA = prog(t, 6.0, 0.2) * (1 - prog(t, 9.75, 0.2));
+  ctx.globalAlpha = bandA; ctx.fillRect(0, H / 2 - 170, W, 340);
+  ctx.restore();
+  say(t, 'So we built one', W / 2, H / 2 - 60, { t0: 6.0, t1: 7.9, size: 120 });
+  say(t, 'with no switch.', W / 2, H / 2 + 75, { t0: 7.0, t1: 7.9, size: 120, color: G });
+  say(t, 'Copied to every peer.', W / 2, H / 2 - 60, { t0: 8.0, t1: 9.75, size: 120 });
+  say(t, 'Nothing to pull.', W / 2, H / 2 + 75, { t0: 9.0, t1: 9.75, size: 120, color: G });
+}
+
+function sceneLogo(t) {
+  // 10-12s  logo reveal
+  const p = pulse(t, 11.0);
+  glow(W / 2, H / 2, 700, 0.18 + 0.1 * p);
+  ctx.save();
+  const s = 1 + 0.04 * p;
+  ctx.translate(W / 2, H / 2); ctx.scale(s, s); ctx.translate(-W / 2, -H / 2);
+  mark(W / 2 - 330, H / 2, 0.62, t, 10.0);
+  ctx.globalAlpha = outCubic(prog(t, 11.0, 0.15));
+  font(260, 900); ctx.letterSpacing = '-8px'; ctx.fillStyle = INK; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  const k = outBack(prog(t, 11.0, 0.3));
+  ctx.save(); ctx.translate(W / 2 - 150, H / 2 + 20); ctx.scale(lerp(1.4, 1, k), lerp(1.4, 1, k));
+  ctx.fillText('Echo', 0, 0); ctx.restore();
+  ctx.restore();
+  say(t, 'by Endless Social', W / 2 + 120, H / 2 + 200, { t0: 11.5, size: 40, weight: 500, color: G3, spacing: 2 });
+}
+
+// feature card: headline on the left, small proof line, and an icon animation on the right
+function feature(t, t0, head, sub, icon) {
+  const lt = t - t0;
+  if (lt < -0.01 || lt > 2.0) return;
+  const out = prog(lt, 1.85, 0.15);
+  ctx.save();
+  ctx.globalAlpha = 1 - out;
+  glow(1380, H / 2, 650, 0.13);
+  say(t, head, 130, H / 2 - 45, { t0, size: 104, align: 'left' });
+  say(t, sub, 134, H / 2 + 55, { t0: t0 + 0.25, size: 36, weight: 500, align: 'left', color: G2, spacing: 0 });
+  ctx.save(); ctx.translate(1470, H / 2); icon(lt); ctx.restore();
+  ctx.restore();
+}
+
+function iconNoAds(lt) {
+  const k = outBack(clamp(lt / 0.3));
+  ctx.scale(k, k);
+  roundRect(-230, -150, 460, 300, 26); ctx.fillStyle = '#121614'; ctx.fill();
+  ctx.lineWidth = 4; ctx.strokeStyle = '#2a332d'; ctx.stroke();
+  font(150, 900); ctx.fillStyle = '#3a443d'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  ctx.fillText('AD', 0, 8);
+  const s = outCubic(prog(lt, 0.5, 0.18));
+  ctx.strokeStyle = BAD; ctx.lineWidth = 22; ctx.lineCap = 'round';
+  ctx.beginPath(); ctx.moveTo(-200, -120); ctx.lineTo(lerp(-200, 200, s), lerp(-120, 120, s)); ctx.stroke();
+  const s2 = outCubic(prog(lt, 0.68, 0.18));
+  if (s2 > 0) { ctx.beginPath(); ctx.moveTo(200, -120); ctx.lineTo(lerp(200, -200, s2), lerp(-120, 120, s2)); ctx.stroke(); }
+}
+
+function iconPoll(lt) {
+  const k = outBack(clamp(lt / 0.3));
+  ctx.scale(k, k);
+  roundRect(-260, -200, 520, 400, 26); ctx.fillStyle = '#0f1411'; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#24302a'; ctx.stroke();
+  font(34, 700); ctx.fillStyle = INK; ctx.textAlign = 'left'; ctx.textBaseline = 'middle';
+  ctx.fillText('Pineapple on pizza?', -220, -140);
+  const opts = [['Yes', 0.62], ['No', 0.31], ['Only ironically', 0.07]];
+  opts.forEach(([name, v], i) => {
+    const y = -60 + i * 90;
+    roundRect(-220, y - 28, 440, 56, 12); ctx.fillStyle = '#18201b'; ctx.fill();
+    const f = outCubic(prog(lt, 0.3 + i * 0.12, 0.6));
+    roundRect(-220, y - 28, Math.max(1, 440 * v * f), 56, 12); ctx.fillStyle = i === 0 ? G : 'rgba(61,255,122,.35)'; ctx.fill();
+    font(28, 700); ctx.fillStyle = i === 0 ? '#04140a' : INK; ctx.fillText(name, -204, y + 1);
+    ctx.textAlign = 'right'; ctx.fillStyle = INK; ctx.fillText(Math.round(v * 100 * f) + '%', 204, y + 1); ctx.textAlign = 'left';
+  });
+  // a bot tries to vote and gets bounced
+  const b = prog(lt, 0.9, 0.25);
+  if (b > 0) {
+    ctx.save();
+    ctx.translate(250, 170);
+    ctx.rotate(-0.12);
+    ctx.scale(outBack(b), outBack(b));
+    roundRect(-150, -42, 300, 84, 16); ctx.fillStyle = BAD; ctx.fill();
+    font(36, 900); ctx.fillStyle = '#2a0805'; ctx.textAlign = 'center';
+    ctx.fillText('BOT: REJECTED', 0, 2);
+    ctx.restore();
+  }
+}
+
+function iconChain(lt) {
+  ctx.scale(0.72, 0.72);
+  const n = 4, bw = 180, gap = 50, x0 = -((n * bw + (n - 1) * gap) / 2);
+  const hashes = ['0000a91f', 'fb82909c', '7e3d01aa', 'c41b9e07'];
+  const tamper = prog(lt, 1.0, 0.1);
+  for (let i = 0; i < n; i++) {
+    const k = outBack(prog(lt, i * 0.12, 0.3));
+    if (k <= 0) continue;
+    const x = x0 + i * (bw + gap);
+    const broken = tamper > 0 && i >= 2;
+    ctx.save();
+    ctx.translate(x + bw / 2, 0); ctx.scale(k, k);
+    if (broken && i === 2) ctx.translate((rnd(Math.floor(lt * 30)) - 0.5) * 12, 0);
+    roundRect(-bw / 2, -90, bw, 180, 18);
+    ctx.fillStyle = broken ? 'rgba(255,122,112,.16)' : 'rgba(61,255,122,.12)'; ctx.fill();
+    ctx.lineWidth = 3; ctx.strokeStyle = broken ? BAD : G; ctx.stroke();
+    font(26, 800, true); ctx.fillStyle = broken ? BAD : G; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('#' + i, 0, -40);
+    font(22, 500, true); ctx.fillStyle = INK;
+    ctx.fillText(broken && i === 2 ? 'ffff6666' : hashes[i], 0, 10);
+    font(40, 900); ctx.fillText(broken ? '✗' : '✓', 0, 56);
+    ctx.restore();
+    if (i < n - 1 && prog(lt, i * 0.12 + 0.2, 0.2) > 0) {
+      const lx = x + bw, broke = tamper > 0 && i === 1;
+      ctx.strokeStyle = broke ? BAD : G; ctx.lineWidth = 6; ctx.setLineDash(broke ? [8, 10] : []);
+      ctx.beginPath(); ctx.moveTo(lx + 4, 0); ctx.lineTo(lx + gap - 4, 0); ctx.stroke(); ctx.setLineDash([]);
+    }
+  }
+}
+
+function iconCrypto(lt) {
+  ctx.scale(0.85, 0.85);
+  const msg = 'meet at 8, bring snacks';
+  const hex = '0123456789abcdef';
+  roundRect(-330, -140, 660, 120, 60); ctx.fillStyle = '#0f1411'; ctx.fill();
+  ctx.lineWidth = 3; ctx.strokeStyle = '#24302a'; ctx.stroke();
+  font(38, 600, true); ctx.fillStyle = INK; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  let s = '';
+  for (let i = 0; i < msg.length; i++) {
+    const flipAt = 0.4 + i * 0.03;
+    s += lt < flipAt ? msg[i] : hex[Math.floor(rnd(i * 7 + Math.floor(lt * 20)) * 16)];
+  }
+  ctx.fillStyle = lt > 0.4 ? G : INK;
+  ctx.fillText(s, 0, -78);
+  // lock
+  const k = outBack(prog(lt, 0.9, 0.3));
+  ctx.save(); ctx.translate(0, 120); ctx.scale(k, k);
+  const close = outCubic(prog(lt, 1.15, 0.15));
+  ctx.lineWidth = 22; ctx.strokeStyle = G; ctx.lineCap = 'butt';
+  ctx.beginPath(); ctx.arc(0, -40 + lerp(-30, 0, close), 52, Math.PI, 0); ctx.lineTo(52, 10 + lerp(-30, 0, close)); ctx.stroke();
+  ctx.beginPath(); ctx.moveTo(-52, -40 + lerp(-30, 0, close)); ctx.lineTo(-52, 0); ctx.stroke();
+  roundRect(-90, -10, 180, 140, 20); ctx.fillStyle = G; ctx.fill();
+  ctx.fillStyle = BG; ctx.beginPath(); ctx.arc(0, 50, 16, 0, Math.PI * 2); ctx.fill(); ctx.fillRect(-6, 50, 12, 36);
+  ctx.restore();
+}
+
+function iconRelay(lt) {
+  const pts = [[0, 0], [-260, -150], [250, -170], [-280, 160], [270, 150], [0, -270], [20, 270]];
+  ctx.lineWidth = 3;
+  pts.forEach(([x, y], i) => {
+    if (i === 0) return;
+    const k = outCubic(prog(lt, 0.1 + i * 0.08, 0.25));
+    ctx.strokeStyle = 'rgba(61,255,122,.35)';
+    ctx.beginPath(); ctx.moveTo(0, 0); ctx.lineTo(x * k, y * k); ctx.stroke();
+    if (k >= 1) {
+      const p = ((lt * 1.2 + i * 0.37) % 1);
+      ctx.fillStyle = '#fff'; ctx.fillRect(x * p - 5, y * p - 5, 10, 10);
+    }
+  });
+  pts.forEach(([x, y], i) => {
+    const k = outBack(prog(lt, i * 0.08, 0.3));
+    ctx.fillStyle = G;
+    ctx.beginPath(); ctx.arc(x, y, (i === 0 ? 40 : 16) * k, 0, Math.PI * 2); ctx.fill();
+  });
+  const rp = (lt % 1) / 1;
+  ctx.strokeStyle = `rgba(61,255,122,${1 - rp})`; ctx.lineWidth = 4;
+  ctx.beginPath(); ctx.arc(0, 0, 40 + rp * 120, 0, Math.PI * 2); ctx.stroke();
+  font(30, 800, true); ctx.fillStyle = '#04140a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+  if (lt > 0.2) ctx.fillText('YOU', 0, 1);
+}
+
+function sceneFeatures(t) {
+  feature(t, 12, 'No ads. Ever.', 'No tracking. No data sold. No feed algorithm.', iconNoAds);
+  feature(t, 14, "Bots can't vote.", 'Proof-of-work + one signed vote per person.', iconPoll);
+  feature(t, 16, 'Every vote is signed.', 'Rewrite one and the chain breaks. Anyone can check.', iconChain);
+  feature(t, 18, 'Encrypted chats.', 'AES-256-GCM. Your keys never leave your device.', iconCrypto);
+  feature(t, 20, 'Run your own relay.', 'Or skip relays and go browser to browser.', iconRelay);
+}
+
+function scenePunch(t) {
+  // 22-26s  word punches on the beat, then the line
+  const words = ['Polls.', 'Posts.', 'Chats.', 'Communities.'];
+  words.forEach((w, i) => {
+    const t0 = 22 + i * BEAT, t1 = i === 3 ? 23.9 : t0 + BEAT;
+    if (t < t0 || t >= t1) return;
+    const k = outBack(prog(t, t0, 0.18));
+    ctx.save();
+    ctx.translate(W / 2, H / 2); ctx.scale(lerp(1.6, 1, k), lerp(1.6, 1, k));
+    font(i === 3 ? 200 : 240, 900); ctx.letterSpacing = '-6px';
+    ctx.fillStyle = i % 2 ? G : INK; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.globalAlpha = clamp(k * 1.5);
+    ctx.fillText(w, 0, 0);
+    ctx.restore();
+  });
+  if (t >= 24) {
+    glow(W / 2, H / 2, 800, 0.14);
+    mesh(t, 22.0, 0.05, 0.22, false);
+    say(t, 'Nobody can', W / 2, H / 2 - 80, { t0: 24.0, t1: 25.85, size: 150 });
+    say(t, 'switch them off.', W / 2, H / 2 + 90, { t0: 24.5, t1: 25.85, size: 150, color: G });
+  }
+}
+
+function sceneEnd(t) {
+  // 26-32s  end card
+  glow(W / 2, H / 2 - 80, 800, 0.2 + 0.08 * pulse(t, 26));
+  mark(W / 2 - 300, H / 2 - 120, 0.5, t, 26.0);
+  ctx.save();
+  ctx.globalAlpha = outCubic(prog(t, 26.5, 0.2));
+  font(220, 900); ctx.letterSpacing = '-7px'; ctx.fillStyle = INK; ctx.textBaseline = 'middle'; ctx.textAlign = 'left';
+  ctx.fillText('Echo', W / 2 - 150, H / 2 - 105);
+  ctx.restore();
+  // url pill
+  const k = outBack(prog(t, 27.0, 0.3));
+  if (k > 0) {
+    ctx.save(); ctx.translate(W / 2, H / 2 + 120); ctx.scale(k, k);
+    roundRect(-330, -55, 660, 110, 55); ctx.fillStyle = G; ctx.fill();
+    font(58, 800); ctx.letterSpacing = '0px'; ctx.fillStyle = '#04140a'; ctx.textAlign = 'center'; ctx.textBaseline = 'middle';
+    ctx.fillText('endless.social', 0, 3);
+    ctx.restore();
+  }
+  say(t, 'Free  ·  Open source  ·  Nothing to install', W / 2, H / 2 + 255, { t0: 28.0, size: 40, weight: 500, color: G2, spacing: 1 });
+  // final fade
+  if (t > 31.0) { ctx.fillStyle = `rgba(0,0,0,${prog(t, 31.0, 1.0)})`; ctx.fillRect(0, 0, W, H); }
+}
+
+// flash at each scene cut
+const CUTS = [10, 12, 14, 16, 18, 20, 22, 24, 26];
+function flashes(t) {
+  for (const cT of CUTS) {
+    const p = prog(t, cT, 0.18);
+    if (t >= cT && p < 1) { ctx.fillStyle = `rgba(61,255,122,${0.22 * (1 - p)})`; ctx.fillRect(0, 0, W, H); }
+  }
+}
+
+function grain(t) {
+  ctx.save();
+  ctx.globalAlpha = 0.05;
+  const f = Math.floor(t * 30);
+  for (let i = 0; i < 260; i++) {
+    ctx.fillStyle = rnd(i + f * 997) > 0.5 ? '#fff' : '#000';
+    ctx.fillRect(rnd(i * 3 + f) * W, rnd(i * 5 + f * 3) * H, 3, 3);
+  }
+  ctx.restore();
+}
+
+function vignette() {
+  const g = ctx.createRadialGradient(W / 2, H / 2, H * 0.35, W / 2, H / 2, H * 1.05);
+  g.addColorStop(0, 'rgba(0,0,0,0)'); g.addColorStop(1, 'rgba(0,0,0,.6)');
+  ctx.fillStyle = g; ctx.fillRect(0, 0, W, H);
+}
+
+function render(t) {
+  ctx.setTransform(1, 0, 0, 1, 0, 0);
+  ctx.globalAlpha = 1;
+  ctx.letterSpacing = '0px';
+  ctx.fillStyle = t >= 3.5 && t < 5.5 ? '#000' : BG;
+  ctx.fillRect(0, 0, W, H);
+  // small zoom kick on every beat once the music "drops" at 10s
+  const kick = t >= 10 && t < 31 ? 0.012 * pulse(t, 10) : 0;
+  ctx.save();
+  ctx.translate(W / 2, H / 2); ctx.scale(1 + kick, 1 + kick); ctx.translate(-W / 2, -H / 2);
+  if (t < 4) sceneSwitch(t);
+  if (t >= 3.6 && t < 6.2) sceneGone(t);
+  if (t >= 5.5 && t < 10) sceneMesh(t);
+  if (t >= 10 && t < 12) sceneLogo(t);
+  if (t >= 12 && t < 22) sceneFeatures(t);
+  if (t >= 22 && t < 26) scenePunch(t);
+  if (t >= 26) sceneEnd(t);
+  ctx.restore();
+  flashes(t);
+  vignette();
+  grain(t);
+}
+
+window.render = render;
+window.DURATION = DURATION;
+
+// Live preview when opened in a browser (the renderer sets ?render=1 to drive frames itself).
+if (!location.search.includes('render=1')) {
+  document.fonts.ready.then(() => {
+    const start = performance.now();
+    const loop = () => { render(((performance.now() - start) / 1000) % DURATION); requestAnimationFrame(loop); };
+    loop();
+  });
+}
+</script>
+</body>
+</html>
