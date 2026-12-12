@@ -98,7 +98,7 @@
         >
 
           
-          <h3 class="result-title">{{ result.title }}</h3>
+          <h3 class="result-title">{{ plainText(result.title) }}</h3>
           
           <p class="result-content">
             {{ truncate(result.content || '', 150) }}
@@ -524,6 +524,7 @@ ion-content {
 
 </style>
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { ref, computed, watch } from 'vue';
 import DesktopPageShell from '../components/DesktopPageShell.vue';
 import { useRouter, useRoute } from 'vue-router';

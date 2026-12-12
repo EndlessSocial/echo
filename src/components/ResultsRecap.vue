@@ -7,7 +7,7 @@
     <ul class="rr-list">
       <li v-for="row in rows" :key="row.id">
         <button class="rr-row" @click="open(row)">
-          <span class="rr-question">{{ row.question || $ui("Untitled Poll") }}</span>
+          <span class="rr-question">{{ plainText(row.question) || $ui("Untitled Poll") }}</span>
           <span class="rr-line" :class="row.outcome.kind">{{ lineFor(row.outcome) }}</span>
         </button>
       </li>
@@ -16,6 +16,7 @@
 </template>
 
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { onBeforeUnmount, onMounted, ref } from 'vue';
 import { useRouter } from 'vue-router';
 import { usePollStore } from '../stores/pollStore';

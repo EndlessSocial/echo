@@ -5,7 +5,7 @@
       <span class="ep-tag">{{ $ui("verifiable polls") }}</span>
     </header>
 
-    <h1 class="ep-question">{{ poll.question }}</h1>
+    <h1 class="ep-question">{{ plainText(poll.question) }}</h1>
     <p v-if="poll.description" class="ep-desc">{{ poll.description }}</p>
 
     <p v-if="ended" class="ep-note">{{ $ui("This poll has ended.") }}</p>
@@ -25,7 +25,7 @@
     <ol class="ep-results" :aria-label="$ui('Results')">
       <li v-for="row in rows" :key="row.id" class="ep-row" :class="{ lead: row.lead, mine: row.mine }">
         <div class="ep-bar" :style="{ width: row.pct + '%' }" aria-hidden="true"></div>
-        <span class="ep-label">{{ row.text }}<span v-if="row.mine" class="ep-you"> · {{ $ui("your vote") }}</span></span>
+        <span class="ep-label">{{ plainText(row.text) }}<span v-if="row.mine" class="ep-you"> · {{ $ui("your vote") }}</span></span>
         <span class="ep-pct">{{ row.pct }}%</span>
       </li>
     </ol>
@@ -40,6 +40,7 @@
 </template>
 
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { computed, onBeforeUnmount, onMounted, ref } from 'vue';
 import VoteForm from './VoteForm.vue';
 import { VoteTrackerService } from '../services/voteTrackerService';

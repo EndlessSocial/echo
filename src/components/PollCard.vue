@@ -56,7 +56,7 @@
       </div>
 
       <!-- ── Question ─────────────────────────────── -->
-      <h3 class="poll-question">{{ poll.question || $ui("Untitled Poll") }}</h3>
+      <h3 class="poll-question">{{ plainText(poll.question) || $ui("Untitled Poll") }}</h3>
       <p v-if="poll.description" class="poll-description">{{ poll.description }}</p>
 
       <!-- ── Options preview ──────────────────────── -->
@@ -68,7 +68,7 @@
         >
           <div class="option-info">
             <span class="option-radio" aria-hidden="true"></span>
-            <span class="option-text">{{ option.text || `Option ${index + 1}` }}</span>
+            <span class="option-text">{{ plainText(option.text) || `Option ${index + 1}` }}</span>
             <span v-if="resultsVisible" class="option-votes">{{ option.votes || 0 }}</span>
           </div>
           <template v-if="resultsVisible">
@@ -180,6 +180,7 @@
 </template>
 
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { isForgedPoll } from '../utils/authorship';
 import { pollSharePath } from '../utils/shareUrls';
 import { relativeTime, remainingTime } from "../i18n";

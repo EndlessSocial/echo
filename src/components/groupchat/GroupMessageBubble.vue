@@ -22,7 +22,7 @@
         <template v-else>
           <GroupMediaView v-if="item.media" :media="item.media" @open="url => emit('openMedia', url)" />
           <div v-if="item.poll" class="gmb-poll">
-            <div class="gmb-poll-q">{{ item.poll.question }}</div>
+            <div class="gmb-poll-q">{{ plainText(item.poll.question) }}</div>
             <div class="gmb-poll-hint">{{ item.poll.multi ? $ui("Select one or more") : $ui("Select one") }}</div>
             <button
               v-for="(opt, i) in item.poll.options"
@@ -82,6 +82,7 @@
 </template>
 
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { computed } from 'vue';
 import GroupMediaView from './GroupMediaView.vue';
 import { formatChatText, senderHue } from '@/utils/chatFormat';

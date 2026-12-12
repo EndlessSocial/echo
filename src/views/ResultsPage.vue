@@ -23,7 +23,7 @@
 
       <ion-card v-else-if="poll">
         <ion-card-header>
-          <ion-card-title>{{ poll.question }}</ion-card-title>
+          <ion-card-title>{{ plainText(poll.question) }}</ion-card-title>
           <ion-card-subtitle> {{ $ui("Total Votes:") }} {{ totalVotes }}
             <span v-if="verifiedTotal > 0 && !policyActive" class="verified-note" :class="{ inflated: resultsInflated }">
               · {{ verifiedTotal }} {{ $ui("verified") }}{{ resultsInflated ? $ui(" (reported total exceeds verified)") : '' }}
@@ -39,7 +39,7 @@
           <div v-else class="poll-results">
             <div v-for="option in sortedOptions" :key="option.id" class="result-item">
               <div class="result-header">
-                <span class="option-text">{{ option.text }}</span>
+                <span class="option-text">{{ plainText(option.text) }}</span>
                 <span class="option-percent">{{ getPercentage(option) }}%</span>
               </div>
               <div class="result-bar">
@@ -85,6 +85,7 @@
 </template>
 
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { computed, onMounted, ref } from 'vue';
 const justVotedReceipt = (() => {
   const p = typeof window !== 'undefined' ? (window.history.state as { receiptPath?: unknown } | null)?.receiptPath : null;

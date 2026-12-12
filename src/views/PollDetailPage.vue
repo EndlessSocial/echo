@@ -63,7 +63,7 @@
               <ion-label>{{ getTimeRemaining() }}</ion-label>
             </ion-chip>
           </div>
-          <h1 class="poll-title">{{ poll.question }}</h1>
+          <h1 class="poll-title">{{ plainText(poll.question) }}</h1>
           <p class="poll-author"> {{ $ui("Posted by u/") }}{{ pollAuthorDisplayName }}
             <span v-if="poll.authorShowRealName" class="identity-badge" :class="pollAuthorIdentityClass">
               {{ $ui(pollAuthorIdentityLabel) }}
@@ -202,7 +202,7 @@
                 label-placement="end"
                 justify="start"
                 class="poll-option-control"
-              >{{ option.text }}</ion-checkbox>
+              >{{ plainText(option.text) }}</ion-checkbox>
             </ion-item>
           </ion-list>
 
@@ -215,7 +215,7 @@
                   label-placement="end"
                   justify="start"
                   class="poll-option-control"
-                >{{ option.text }}</ion-radio>
+                >{{ plainText(option.text) }}</ion-radio>
               </ion-item>
             </ion-list>
           </ion-radio-group>
@@ -263,7 +263,7 @@
               class="result-item"
             >
               <div class="result-header">
-                <span class="option-text">{{ option.text }}</span>
+                <span class="option-text">{{ plainText(option.text) }}</span>
                 <span class="option-percent">{{ getOptionPercent(option) }}%</span>
               </div>
               <div class="result-bar">
@@ -294,7 +294,7 @@
               </div>
               <div v-for="option in verifiedSorted" :key="`v-${option.id}`" class="result-item">
                 <div class="result-header">
-                  <span class="option-text">{{ option.text }}</span>
+                  <span class="option-text">{{ plainText(option.text) }}</span>
                   <span class="option-percent">{{ verifiedPct(option) }}%</span>
                 </div>
                 <div class="result-bar">
@@ -311,7 +311,7 @@
               </div>
               <div v-for="option in openSorted" :key="`o-${option.id}`" class="result-item">
                 <div class="result-header">
-                  <span class="option-text">{{ option.text }}</span>
+                  <span class="option-text">{{ plainText(option.text) }}</span>
                   <span class="option-percent">{{ openPct(option) }}%</span>
                 </div>
                 <div class="result-bar">
@@ -366,6 +366,7 @@
   </ion-page>
 </template>
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { isForgedPoll } from '../utils/authorship';
 import { resultsVisible } from '../utils/resultsVisibility';
 import { rememberVote } from '../utils/resultsRecap';

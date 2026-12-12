@@ -63,7 +63,7 @@
                 </div>
               </div>
             </div>
-            <h1 class="post-title">{{ post.title }}</h1>
+            <h1 class="post-title">{{ plainText(post.title) }}</h1>
           </div>
 
           <div class="post-body">
@@ -282,6 +282,7 @@
 </template>
 
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { isForgedPost } from '../utils/authorship';
 import { linkifyText } from '../utils/linkify';
 import { IPFS_GATEWAYS } from '../services/videoService';
@@ -378,7 +379,7 @@ const postId = computed(() => route.params.postId as string);
 // Meta tags via watch — avoids @unhead/vue context issues
 watch(post, (p) => {
   if (!p) return;
-  document.title = `${p.title} - Echo`;
+  document.title = `${plainText(p.title)} - Echo`;
 
   const setMeta = (attr: string, val: string, content: string) => {
     let el = document.querySelector(`meta[${attr}="${val}"]`);

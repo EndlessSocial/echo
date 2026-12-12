@@ -52,7 +52,7 @@
       </div>
 
       <!-- ── Content ──────────────────────────────── -->
-      <h3 class="post-title">{{ post.title }}</h3>
+      <h3 class="post-title">{{ plainText(post.title) }}</h3>
 
       <div v-if="post.content" class="post-excerpt">
         {{ truncated ? truncateText(post.content, 200) : post.content }}
@@ -203,6 +203,7 @@
 </template>
 
 <script setup lang="ts">
+import { plainText } from '@/utils/plainText';
 import { isForgedPost } from '../utils/authorship';
 import { postSharePath } from '../utils/shareUrls';
 import { relativeTime } from "../i18n";
