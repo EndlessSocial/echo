@@ -47,7 +47,8 @@ const DEFAULT_RANKING_WEIGHTS: FeedRankingWeights = {
 };
 
 const DEFAULT_PREFERENCES: FeedPreferences = {
-  mode: 'latest',
+  // Ranked by default (engagement + freshness, see utils/feedRanking.ts); users can pick Latest.
+  mode: 'for-you',
   includeKeywords: [],
   excludeKeywords: [],
   mutedCommunities: [],
@@ -131,7 +132,7 @@ function clonePreferences(preferences: FeedPreferences): FeedPreferences {
 }
 
 function sanitizePreferences(raw: Partial<FeedPreferences>): FeedPreferences {
-  const mode: FeedMode = raw.mode === 'for-you' ? 'for-you' : 'latest';
+  const mode: FeedMode = raw.mode === 'latest' ? 'latest' : 'for-you';
 
   const includeKeywords = normalizeKeywordList(raw.includeKeywords ?? []);
   const excludeKeywords = normalizeKeywordList(raw.excludeKeywords ?? []);

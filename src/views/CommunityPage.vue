@@ -485,7 +485,7 @@ import { InviteLinkService } from '../services/inviteLinkService';
 import { shareLink } from '../composables/useShare';
 import { ModerationService, moderationVersion } from '../services/moderationService';
 import { useFeedPreferences } from '../composables/useFeedPreferences';
-import { rankFeedItems } from '../utils/feedRanking';
+import { rankFeedItems, postEngagement, pollEngagement } from '../utils/feedRanking';
 import { useBurst } from '../composables/useBurst';
 
 const BurstOverlay = defineAsyncComponent(() => import('../components/BurstOverlay.vue'));
@@ -736,7 +736,7 @@ const displayedContent = computed(() => {
         communityId: post.communityId,
         title: post.title || '',
         content: post.content || '',
-        engagementScore: Math.max(0, post.score) + post.commentCount * 0.7 + post.upvotes * 0.25,
+        engagementScore: postEngagement(post),
       };
     }
 
@@ -750,7 +750,7 @@ const displayedContent = computed(() => {
       communityId: poll.communityId,
       title: poll.question || '',
       content: `${poll.description || ''} ${optionText}`.trim(),
-      engagementScore: Math.max(0, poll.totalVotes) + (isPollExpired(poll) ? 0 : 2),
+      engagementScore: pollEngagement(poll, isPollExpired(poll)),
     };
   });
 

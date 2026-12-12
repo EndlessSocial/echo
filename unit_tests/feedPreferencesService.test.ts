@@ -30,7 +30,7 @@ describe('FeedPreferencesService', () => {
   describe('getDefaultPreferences', () => {
     it('returns expected defaults', () => {
       const defaults = FeedPreferencesService.getDefaultPreferences();
-      expect(defaults.mode).toBe('latest');
+      expect(defaults.mode).toBe('for-you');
       expect(defaults.showPosts).toBe(true);
       expect(defaults.showPolls).toBe(true);
       expect(defaults.includeKeywords).toEqual([]);
@@ -54,9 +54,14 @@ describe('FeedPreferencesService', () => {
       expect(FeedPreferencesService.getPreferences().mode).toBe('for-you');
     });
 
-    it('defaults invalid mode to latest', () => {
-      FeedPreferencesService.setMode('invalid' as any);
+    it('persists latest', () => {
+      FeedPreferencesService.setMode('latest');
       expect(FeedPreferencesService.getPreferences().mode).toBe('latest');
+    });
+
+    it('defaults invalid mode to the ranked for-you feed', () => {
+      FeedPreferencesService.setMode('invalid' as any);
+      expect(FeedPreferencesService.getPreferences().mode).toBe('for-you');
     });
   });
 
@@ -168,11 +173,11 @@ describe('FeedPreferencesService', () => {
 
   describe('resetPreferences', () => {
     it('reverts to defaults', () => {
-      FeedPreferencesService.setMode('for-you');
+      FeedPreferencesService.setMode('latest');
       FeedPreferencesService.addIncludeKeyword('test');
       FeedPreferencesService.resetPreferences();
       const prefs = FeedPreferencesService.getPreferences();
-      expect(prefs.mode).toBe('latest');
+      expect(prefs.mode).toBe('for-you');
       expect(prefs.includeKeywords).toEqual([]);
     });
   });

@@ -2,8 +2,10 @@
   <AuroraBackground />
   <ion-app>
     <AppErrorBoundary>
-      <AppLoader v-if="!appReady" />
-      <ion-router-outlet v-else :animated="true" :animation="pageTransition" />
+      <!-- The outlet mounts as soon as the local warmup is done so Home can start fetching;
+           the loader (a fixed overlay) stays on top until Home's first batch has landed. -->
+      <ion-router-outlet v-if="appReady" :animated="true" :animation="pageTransition" />
+      <AppLoader v-if="showLoader" />
     </AppErrorBoundary>
     <template v-if="!embed">
       <GlobalCommandPalette :is-open="globalPaletteOpen" @close="closeGlobalPalette" />
@@ -18,9 +20,10 @@
 <script setup lang="ts">
 import { IonApp, IonRouterOutlet } from '@ionic/vue';
 import { createAnimation } from '@ionic/vue';
-import { ref, onMounted, onUnmounted } from 'vue';
+import { ref, computed, onMounted, onUnmounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { useChainStore } from './stores/chainStore';
+import { useBootStore } from './stores/bootStore';
 import { WebSocketService } from './services/websocketService';
 import { GunService } from './services/gunService';
 import { PollService } from './services/pollService';
@@ -44,6 +47,12 @@ import { syncNativeTheme } from './native/themeChrome';
 const chainStore = useChainStore();
 const router = useRouter();
 const appReady = ref(false);
+const bootStore = useBootStore();
+// Cold start straight into the home feed: hold the loader until Home reports its first
+// batch (HomePage caps that wait at 12s; FEED_HOLD_CAP_MS is a second safety net here).
+const holdForFeed = ref(false);
+const FEED_HOLD_CAP_MS = 14000;
+const showLoader = computed(() => !appReady.value || (holdForFeed.value && !bootStore.firstFeedReady));
 const globalPaletteOpen = ref(false);
 
 let visibilityHandler: (() => void) | null = null;
@@ -167,6 +176,12 @@ onMounted(async () => {
   } catch (_error) {
     // warmup failed, continue anyway
   } finally {
+    await router.isReady().catch(() => {});
+    const home = router.currentRoute.value.name === 'Home';
+    if (home && !embed && !bootStore.firstFeedReady) {
+      holdForFeed.value = true;
+      setTimeout(() => { holdForFeed.value = false; }, FEED_HOLD_CAP_MS);
+    }
     appReady.value = true;
   }
 

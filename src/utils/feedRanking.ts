@@ -103,6 +103,20 @@ function getKeywordScore(includeMatches: string[], includeKeywords: string[]): n
   return clamp01(includeMatches.length / includeKeywords.length);
 }
 
+/**
+ * Raw engagement used as `FeedRankInput.engagementScore`. One formula for every feed
+ * (Home "For you", community pages, and the Nuxt SSR copy in nuxt-app/shared/feedRanking.ts)
+ * so the default order is the same everywhere: net votes, comments and likes for posts;
+ * votes cast (plus a small bump while open) for polls.
+ */
+export function postEngagement(post: { score?: number; commentCount?: number; upvotes?: number }): number {
+  return Math.max(0, post.score ?? 0) + (post.commentCount ?? 0) * 0.7 + (post.upvotes ?? 0) * 0.25;
+}
+
+export function pollEngagement(poll: { totalVotes?: number | null }, expired: boolean): number {
+  return Math.max(0, poll.totalVotes ?? 0) + (expired ? 0 : 2);
+}
+
 export function rankFeedItems(
   items: FeedRankInput[],
   preferences: FeedPreferences,

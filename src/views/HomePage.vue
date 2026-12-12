@@ -253,7 +253,7 @@
               <button class="active-tag-clear" @click="selectCategory('all')">{{ $ui("✕ Clear") }}</button>
             </div>
 
-            <div v-if="isLoadingPosts && combinedFeed.length === 0" class="feed-skeleton" aria-busy="true">
+            <div v-if="isLoadingPosts" class="feed-skeleton" aria-busy="true">
               <p class="feed-skeleton__label"><ion-spinner name="dots"></ion-spinner> {{ $ui("Syncing with peers…") }}</p>
               <div v-for="n in 3" :key="'sk-' + n" class="feed-skeleton__card surface-card">
                 <div class="sk-line sk-line--short"></div>
@@ -492,6 +492,7 @@ import { useCommunityStore } from '../stores/communityStore';
 
 import { usePostStore } from '../stores/postStore';
 import { usePollStore } from '../stores/pollStore';
+import { useBootStore } from '../stores/bootStore';
 
 // ── Lazy-loaded tab components ─────────────────────────────────────────────
 const OrbitTab          = defineAsyncComponent(() => import('../components/OrbitTab.vue'));
@@ -518,6 +519,9 @@ import { fetchVoteTallies } from '../services/relayFeedService';
 import { ModerationService, moderationVersion } from '../services/moderationService';
 import { RelayManager } from '../services/relayManager';
 import config from '../config';
+import { FeedPreferencesService, feedPreferencesVersion } from '../services/feedPreferencesService';
+import { rankFeedItems, postEngagement, pollEngagement } from '../utils/feedRanking';
+import { isPollExpired } from '../utils/pollExpiry';
 
 import { useChat }       from '../composables/useChat';
 import { useNearby }     from '../composables/useNearby';
@@ -568,6 +572,17 @@ function setCommunityFilter(value: string) {
 // True while the first sync from peers is in flight, so a returning visitor
 // sees "Syncing…" instead of a misleading "No content yet".
 const isLoadingPosts     = ref(true);
+// False until the first batch of posts/polls has landed. While false the feed shows
+// skeletons and is fully re-ranked on every update (see combinedFeed).
+const initialFeedSettled = ref(false);
+const bootStore = useBootStore();
+function settleInitialFeed() {
+  if (initialFeedSettled.value) return;
+  initialFeedSettled.value = true;
+  isLoadingPosts.value = false;
+  _rankDirty.value++;
+  bootStore.markFirstFeedReady();
+}
 const INTRO_KEY = 'echo:home-intro-dismissed';
 // Whether any relay or peer is connected, so the empty feed doesn't promise
 // "5–10 seconds" to someone who is offline. Sampled, not pushed: cheap and honest.
@@ -765,8 +780,8 @@ watch(() => route.query.category, () => {
 
 import { useCategories } from '../composables/useCategories';
 import { useBurst }      from '../composables/useBurst';
-import { observePost, isAlreadyTracked, setOnViewConfirmed, getViewedIds } from '../services/viewTrackingService';
-const { ALL_CATEGORIES, recordEngagement, recentTags, isUserTag, loadTrendingTags, topCategories } = useCategories();
+import { observePost, isAlreadyTracked, setOnViewConfirmed } from '../services/viewTrackingService';
+const { ALL_CATEGORIES, recordEngagement, recentTags, isUserTag, loadTrendingTags } = useCategories();
 const { triggerBurst } = useBurst();
 const VISIBLE_CATEGORIES = ALL_CATEGORIES;
 
@@ -846,26 +861,6 @@ function itemMatchesCategory(item: { type: string; data: any }): boolean {
   return false;
 }
 
-function seededRandom(index: number): number {
-  let x = Math.sin(index + 1) * 10000;
-  return x - Math.floor(x);
-}
-function hashStringToInt(str: string): number {
-  let hash = 0;
-  for (let i = 0; i < str.length; i++) {
-    const char = str.charCodeAt(i);
-    hash = ((hash << 5) - hash) + char;
-    hash = hash & hash;
-  }
-  return Math.abs(hash);
-}
-
-// Session shuffle seed — fixed at page load so the For You order is stable
-// while the user scrolls, but different on each page reload.
-const SESSION_SHUFFLE_SEED = Math.floor(Date.now() / 1000);
-// Memoised For You weights — keyed by itemId+prefSig so unchanged items skip recomputation
-const _weightCache = new Map<string, number>();
-
 // ── Feed order stability ──────────────────────────────────────────────────────
 // Gun delivers peer updates continuously — every write triggers triggerRef on
 // postsMap/pollsMap which would cause combinedFeed to re-sort and visually
@@ -879,8 +874,8 @@ const _rankedItems   = new Map<string, any>();   // id → feed item (kept fresh
 const _rankDirty     = ref(0);                   // increment to force a re-rank
 
 // Explicit re-rank triggers: mode, category, scope, preferences
-watch([feedMode, selectedCategory, activeTagFilter, feedScope, topCategories, recentTags],
-  () => { _rankDirty.value++; _weightCache.clear(); },
+watch([feedMode, selectedCategory, activeTagFilter, feedScope, feedPreferencesVersion],
+  () => { _rankDirty.value++; },
   { flush: 'post' }
 );
 
@@ -925,58 +920,40 @@ const combinedFeed = computed(() => {
   }
 
   // ── For You ranking ────────────────────────────────────────────────────────
-  // Check which filtered ids already have a stable rank order
+  // Same algorithm as community pages and the SSR landing feed (utils/feedRanking.ts):
+  // engagement (votes, likes, comments) + freshness + the user's keyword/community weights.
   const filteredIds = new Set(filtered.map(i => `${i.type}-${i.data.id}`));
   const existingOrder = _rankedOrder.value.filter(id => filteredIds.has(id));
+  const known = new Set(_rankedOrder.value);
   const newIds = filtered
     .map(i => `${i.type}-${i.data.id}`)
-    .filter(id => !_rankedOrder.value.includes(id));
+    .filter(id => !known.has(id));
 
-  // Only recompute weights for items not yet in the ranked order
-  // (new arrivals from Gun get scored and prepended to top)
-  if (newIds.length > 0 || existingOrder.length === 0) {
-    const userTopCats = topCategories.value;
-    const userTags    = new Set(recentTags.value);
-    const viewedIds   = getViewedIds();
-    const now         = Date.now();
-    const WEEK        = 7 * 24 * 60 * 60 * 1000;
-    const prefSig     = userTopCats.join(',') + '|' + recentTags.value.join(',');
-
-    const toScore = existingOrder.length === 0 ? filtered.map(i => `${i.type}-${i.data.id}`) : newIds;
-
-    const scored = toScore.map(itemId => {
-      const item = _rankedItems.get(itemId);
-      if (!item) return { itemId, weight: 0 };
-
-      const cacheKey = itemId + prefSig + (viewedIds.has(item.data.id) ? '|seen' : '');
-      const cached = _weightCache.get(cacheKey);
-      if (cached !== undefined) return { itemId, weight: cached };
-
-      const category     = item.data.category as string | null | undefined;
-      const tags         = item.data.tags as string[] | null | undefined;
-      const score        = item.type === 'post' ? (item.data.score ?? 0) : (item.data.totalVotes ?? 0);
-      const ageMs        = now - item.createdAt;
-      const catRank      = category ? userTopCats.indexOf(category) : -1;
-      const catScore     = catRank === 0 ? 1.0 : catRank === 1 ? 0.5 : catRank === 2 ? 0.25 : 0;
-      const tagScore     = tags?.some(t => userTags.has(t)) ? 0.3 : 0;
-      const engScore     = Math.min(Math.max(score, 0) / 50, 1);
-      const recencyScore = Math.exp(-ageMs / (WEEK * 0.43));
-      const shuffleSeed  = hashStringToInt(itemId + String(SESSION_SHUFFLE_SEED));
-      const shuffleScore = seededRandom(shuffleSeed);
-      const seenPenalty  = viewedIds.has(item.data.id) ? -0.6 : 0;
-      const weight = catScore * 0.40 + tagScore * 0.10 + engScore * 0.25
-                   + recencyScore * 0.20 + shuffleScore * 0.15 + seenPenalty;
-      _weightCache.set(cacheKey, weight);
-      return { itemId, weight };
-    });
-
-    scored.sort((a, b) => b.weight - a.weight);
-    const newScoredIds = scored.map(s => s.itemId);
-
-    // New items go to the top; existing stable order preserved below
-    _rankedOrder.value = existingOrder.length === 0
-      ? newScoredIds
-      : [...newScoredIds, ...existingOrder];
+  // Until the first batch has landed, rank everything from scratch on every pass, so the
+  // order reflects the ranking and not the order items happened to arrive in. After that,
+  // new arrivals go on top and the existing order stays put while the user reads.
+  const fullRerank = !initialFeedSettled.value || existingOrder.length === 0;
+  if (newIds.length > 0 || fullRerank) {
+    const toRank = fullRerank ? filtered : filtered.filter(i => newIds.includes(`${i.type}-${i.data.id}`));
+    const prefs = FeedPreferencesService.getPreferences();
+    const ranked = rankFeedItems(
+      toRank.map(i => i.type === 'post'
+        ? {
+            id: `post-${i.data.id}`, type: 'post' as const, createdAt: i.createdAt,
+            communityId: i.data.communityId, title: i.data.title || '', content: i.data.content || '',
+            engagementScore: postEngagement(i.data),
+          }
+        : {
+            id: `poll-${i.data.id}`, type: 'poll' as const, createdAt: i.createdAt,
+            communityId: i.data.communityId, title: i.data.question || '',
+            content: `${i.data.description || ''} ${(i.data.options || []).map((o: any) => o?.text ?? '').join(' ')}`.trim(),
+            engagementScore: pollEngagement(i.data, isPollExpired(i.data)),
+          }),
+      { ...prefs, mutedCommunities: [], showPosts: true, showPolls: true },
+      communityStore.joinedCommunities,
+    );
+    const rankedIds = ranked.map(r => r.id);
+    _rankedOrder.value = fullRerank ? rankedIds : [...rankedIds, ...existingOrder];
   }
 
   // Materialise from stable order, skipping items filtered out
@@ -1229,14 +1206,28 @@ void UserService.getCurrentUser().then((u: any) => {
 onMounted(async () => {
   void bootstrapChat();
 
-  // End the syncing state once content arrives, or after a grace period.
-  const syncTimer = setTimeout(() => { isLoadingPosts.value = false; }, 12000);
+  // Keep skeletons (and, on a cold start, the AppLoader) up until the first batch has
+  // actually landed. Showing the feed on the very first item made it render nearly empty and
+  // then reshuffle as the rest streamed in. "Landed" = the community load finished, or items
+  // stopped arriving for a moment, or a 12s cap so nobody is stuck behind a dead relay.
+  const settleCap = setTimeout(settleInitialFeed, 12000);
+  let quietTimer: ReturnType<typeof setTimeout> | null = null;
   // Not `immediate`: its callback would run before stopSyncWatch is assigned
   // (TDZ throw), aborting onMounted and the feed warmup below.
-  if (combinedFeed.value.length > 0) { isLoadingPosts.value = false; clearTimeout(syncTimer); }
   const stopSyncWatch = watch(() => combinedFeed.value.length, (n) => {
-    if (n > 0) { isLoadingPosts.value = false; clearTimeout(syncTimer); stopSyncWatch(); }
+    if (initialFeedSettled.value) { stopSyncWatch(); return; }
+    if (n === 0) return;
+    if (quietTimer) clearTimeout(quietTimer);
+    quietTimer = setTimeout(settleInitialFeed, 900);
   });
+  watch(initialFeedSettled, (done) => {
+    if (!done) return;
+    clearTimeout(settleCap);
+    if (quietTimer) clearTimeout(quietTimer);
+    stopSyncWatch();
+  });
+  // Returning to Home with the stores already filled: nothing to wait for.
+  if (combinedFeed.value.length >= 5) settleInitialFeed();
 
   // Don't stack the moderation modal on top of the quick tour — wait until
   // the tour is finished or skipped.
@@ -1288,6 +1279,7 @@ onMounted(async () => {
     await tryRecoverEmptyFeedFromGun();
     ensureInitialFeedVisible('empty-feed-recovery');
   }
+  settleInitialFeed();
 
   // Single deduped hydration pass — runs once after feed is populated.
   // Collapsed from 3 separate calls (early watch + post-feedPromise + 5s timeout)
