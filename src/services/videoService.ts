@@ -28,6 +28,7 @@
 import config from '../config';
 import { GunService } from './gunService';
 import { StorageService } from './storageService';
+import { RequestAuthService } from './requestAuthService';
 
 // ─── Constants ────────────────────────────────────────────────────────────────
 
@@ -485,6 +486,7 @@ export async function uploadVideo(
   const { cid, size, mimeType } = await uploadWithProgress(
     `${config.relay.api}/api/upload-video`,
     formData,
+    await RequestAuthService.authorizationFor('upload-video'),
     (uploadPercent) => {
       // Map upload progress: 65% → 90%
       report('uploading', 65 + Math.round(uploadPercent * 0.25), `Uploading… ${uploadPercent}%`);
@@ -634,11 +636,14 @@ function fetchWithTimeout(url: string, init: RequestInit, ms: number): Promise<R
 function uploadWithProgress(
   url: string,
   formData: FormData,
+  authorization: string,
   onProgress: (percent: number) => void,
 ): Promise<{ cid: string; size: number; mimeType: string }> {
   return new Promise((resolve, reject) => {
     const xhr = new XMLHttpRequest();
     xhr.open('POST', url);
+    // The relay requires uploads signed by the uploader's key (see RequestAuthService).
+    if (authorization) xhr.setRequestHeader('Authorization', authorization);
 
     xhr.upload.onprogress = (e) => {
       if (e.lengthComputable) {

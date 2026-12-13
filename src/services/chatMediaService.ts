@@ -3,6 +3,7 @@
  */
 import config from '../config';
 import { safeBlobMime } from '../utils/mediaSafety';
+import { RequestAuthService } from './requestAuthService';
 
 const RELAY_BASE = (() => {
   const ws = config.relay.websocket;
@@ -54,9 +55,10 @@ export async function encryptAndUpload(file: File, authToken: string): Promise<M
   formData.append('file', new Blob([ciphertext], { type: 'application/octet-stream' }), 'encrypted.bin');
   formData.append('mimeType', 'application/octet-stream');
 
+  // Signed with our key so the relay can bind the upload to the account that sent it.
   const res = await fetch(`${RELAY_BASE}/api/chat-media`, {
     method: 'POST',
-    headers: { Authorization: `Bearer ${authToken}` },
+    headers: { Authorization: await RequestAuthService.authorizationFor('chat-media', authToken) },
     body: formData,
   });
   if (!res.ok) throw new Error(`Media upload failed: ${res.status}`);

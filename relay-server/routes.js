@@ -28,6 +28,37 @@ import {
   saveVoteRegistrySync,
 } from './persistence.js';
 import { queueForCategorisation } from './auto-categorise.js';
+import { verifySignedRequest, legacyBearer, UPLOAD_AUTH_MODE, timingSafeEqualStr } from './request-auth.js';
+
+// Upload auth: a request signed by the uploader's key (Authorization: Signed …), budgeted per
+// key and per IP. Unsigned legacy clients get a much smaller per-IP budget until
+// UPLOAD_AUTH_MODE=enforce, which rejects them. Returns the uploader id, or null after replying.
+function authorizeUpload(req, res, purpose, clientIp, limits) {
+  const signedPub = verifySignedRequest(req, purpose);
+  let principal = signedPub;
+  let checks;
+  if (signedPub) {
+    checks = [[`${purpose}:k:${signedPub.toLowerCase()}`, limits.perKey], [`${purpose}:ip:${clientIp}`, limits.perIp]];
+  } else {
+    const claimed = legacyBearer(req);
+    if (UPLOAD_AUTH_MODE === 'enforce' || claimed.length < 20) {
+      res.writeHead(401, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: 'Unauthorized: signed request required' }));
+      return null;
+    }
+    principal = claimed;
+    checks = [[`${purpose}:legacy-ip:${clientIp}`, limits.legacyPerIp]];
+  }
+  for (const [bucket, limit] of checks) {
+    const r = rateLimiter.checkHttp(bucket, limit);
+    if (!r.allowed) {
+      res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': String(r.retryAfter || 60) });
+      res.end(JSON.stringify({ ok: false, error: 'Too many uploads' }));
+      return null;
+    }
+  }
+  return principal;
+}
 
 const TRENDING_CATEGORY_IDS = new Set(['politics','technology','science','finance','health','sports','environment','education','crypto','gaming','opinion','humour','movies-tv','music','celebrity','story','ask','discussion','news']);
 import { NAMESPACE, resolveNamespace, namespaceOfSoul, belongsToNamespace } from '../shared-validation/namespace.js';
@@ -592,7 +623,7 @@ server.on('request', async (req, res) => {
     const cookie = req.headers['cookie'] || '';
     const sid = cookie.split(';').find(c => c.trim().startsWith('sessionId='))?.split('=')[1];
     if (sid) { sessions.delete(sid); if (db) await db.execute(`DELETE FROM sessions WHERE session_id = ?`, [sid]); }
-    res.setHeader('Set-Cookie', ['sessionId=; HttpOnly; Path=/; SameSite=None; Secure; Max-Age=0', 'jwt=; Path=/; SameSite=None; Secure; Max-Age=0']);
+    res.setHeader('Set-Cookie', ['sessionId=; HttpOnly; Path=/; SameSite=None; Secure; Max-Age=0', 'jwt=; HttpOnly; Path=/; SameSite=None; Secure; Max-Age=0']);
     res.writeHead(200, { 'Content-Type': 'application/json' });
     res.end(JSON.stringify({ ok: true })); return;
   }
@@ -793,6 +824,7 @@ server.on('request', async (req, res) => {
     if (!FILEBASE_ACCESS_KEY || !FILEBASE_SECRET_KEY || !FILEBASE_BUCKET) {
       res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'Video upload not configured' })); return;
     }
+    if (!authorizeUpload(req, res, 'upload-video', clientIp, { perKey: 10, perIp: 20, legacyPerIp: 3 })) return;
     const MAX_BYTES = 30 * 1024 * 1024;
     const contentType = req.headers['content-type'] || '';
     const boundaryMatch = contentType.match(/boundary=("?)([^";\s]+)\1/);
@@ -1579,7 +1611,7 @@ server.on('request', async (req, res) => {
     const authHeader = req.headers['authorization'] || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
     const validSecret = process.env.ADMIN_SECRET || process.env.API_INDEX_SECRET;
-    if (!token || token !== validSecret) { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Unauthorized' })); return; }
+    if (!token || !validSecret || !timingSafeEqualStr(token, validSecret)) { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Unauthorized' })); return; }
 
     if (req.method === 'GET' && url.pathname === '/admin/mod/stats') {
       try {
@@ -1819,8 +1851,8 @@ server.on('request', async (req, res) => {
   // ── POST /api/chat-media — upload encrypted blob ───────────────────────────
   if (req.method === 'POST' && url.pathname === '/api/chat-media') {
     if (!db) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'DB unavailable' })); return; }
-    const senderPub = (req.headers.authorization || '').replace('Bearer ', '').trim();
-    if (!senderPub || senderPub.length < 20) { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Unauthorized' })); return; }
+    const senderPub = authorizeUpload(req, res, 'chat-media', clientIp, { perKey: 30, perIp: 60, legacyPerIp: 10 });
+    if (!senderPub) return;
 
     const MAX_BYTES   = 100 * 1024 * 1024; // 100 MB — matches client cap
     const MEDIA_DIR   = process.env.CHAT_MEDIA_DIR || '/var/www/interpoll/chat-media-blobs';
@@ -1971,8 +2003,8 @@ server.on('request', async (req, res) => {
   // ── DELETE /api/chat-media/:id — early deletion by recipient ──────────────
   if (req.method === 'DELETE' && url.pathname.startsWith('/api/chat-media/')) {
     if (!db) { res.writeHead(503, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'DB unavailable' })); return; }
-    const senderPub = (req.headers.authorization || '').replace('Bearer ', '').trim();
-    if (!senderPub || senderPub.length < 20) { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Unauthorized' })); return; }
+    const senderPub = authorizeUpload(req, res, 'chat-media', clientIp, { perKey: 60, perIp: 120, legacyPerIp: 20 });
+    if (!senderPub) return;
     const mediaId = url.pathname.split('/').pop().replace(/[^a-zA-Z0-9\-]/g, '');
     try {
       // Only the recipient (not the original sender) can trigger early delete

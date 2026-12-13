@@ -3,7 +3,7 @@ const NONCE_TTL_MS = 60_000;
 const CLEANUP_INTERVAL_MS = 30_000;
 
 const REPLAY_PROTECTED_TYPES = new Set([
-  'new-poll', 'new-block', 'new-event',
+  'new-poll', 'new-post', 'new-block', 'new-event',
   'broadcast', 'chat-message', 'chatroom-message',
   'vote-authorize', 'vote-record', 'vote-confirm', 'index',
   'sync-response',

@@ -15,6 +15,12 @@ import { indexContent, writeCategrisationResult } from './search.js';
 import { getChatRoomId, storeChatMessage, markMessagesAsRead, markMessagesDelivered, getPendingMessagesForUser } from './chat.js';
 import { queueForCategorisation, markAlreadyCategorised } from './auto-categorise.js';
 import { NAMESPACE } from '../shared-validation/namespace.js';
+import { newRegisterNonce, verifyRegisterProof } from './request-auth.js';
+
+// Spam-filter mode is server policy. It used to come from a client upgrade header, so any
+// client could opt its own traffic out of enforcement.
+const WIRE_FILTER_MODE = ['off', 'log', 'enforce'].includes(process.env.WIRE_FILTER_MODE)
+  ? process.env.WIRE_FILTER_MODE : 'log';
 
 // ─── Ping / keepalive ─────────────────────────────────────────────────────────
 const PING_INTERVAL = 20_000;
@@ -59,13 +65,14 @@ wss.on('connection', (ws, req) => {
 
   let peerId = null;
   let userId = null;
+  // userId is only ever a key the client proved it holds (or its OAuth subject). Clients
+  // sign this per-connection nonce from the welcome frame; see request-auth.js.
+  const regNonce = newRegisterNonce();
   let sessionUserCache = null;
   let identityTier = 'unverified';
   const peerIp = req.headers['x-real-ip'] || req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
 
-  // Wire filter mode negotiated via upgrade header (off | log | enforce)
-  const rawWireMode = req.headers['x-wire-filter-mode'] || 'log';
-  ws._wireFilterMode = ['off', 'log', 'enforce'].includes(rawWireMode) ? rawWireMode : 'log';
+  ws._wireFilterMode = WIRE_FILTER_MODE;
 
   ws.isAlive = true;
   ws.on('pong', () => { ws.isAlive = true; });
@@ -205,25 +212,27 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
             if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'BAD_REQUEST', reason: 'peerId required for anonymous registration' }));
             break;
           }
-          if (sessionSub) {
-            sessionUserCache = sessionUser;
-            // Use the client-supplied userId for chat routing (Schnorr publicKey / anon id)
-            // so peer lookups in chat-message, chat-read, etc. match what chatService uses.
-            // Fall back to sessionSub only if the client didn't send a userId.
-            userId = rawUserId || sessionSub;
-          } else {
-            userId = rawUserId || ('anon:' + rawPeerId);
+          if (sessionSub) sessionUserCache = sessionUser;
+          // A userId routes chat, receipts and the offline queue, so it is bound only with
+          // proof of the matching private key. Unproven claims fall back to the OAuth
+          // subject, else to a per-peer anonymous id that nobody else can be addressed by.
+          const proven = !!rawUserId && rawUserId === String(data.userId || '') &&
+            verifyRegisterProof(regNonce, String(data.peerId || ''), rawUserId, data.proof);
+          const claimedUserId = proven ? rawUserId : (sessionSub || ('anon:' + rawPeerId));
+          if (clients.has(data.peerId)) {
+            // A stale entry exists — usually the same client reconnecting before the server's
+            // close event fired. Only that same proven identity may take a proven slot over.
+            const stale = clients.get(data.peerId);
+            if (stale.ws !== ws && stale.proven && stale.userId !== claimedUserId) {
+              if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'PEER_ID_TAKEN', reason: 'peerId is held by another identity' }));
+              break;
+            }
+            if (stale.ws !== ws) { try { if (stale.ws.readyState === 1) stale.ws.close(); } catch {} }
+            clients.delete(data.peerId);
           }
+          userId = claimedUserId;
           peerId = data.peerId;
-          if (clients.has(peerId)) {
-            // A stale entry exists — the client reconnected before the server's close
-            // event fired (or network split). Update it to the new socket rather than
-            // rejecting with PEER_ID_TAKEN, which would block the pending-message flush.
-            const stale = clients.get(peerId);
-            try { if (stale.ws.readyState === 1) stale.ws.close(); } catch {}
-            clients.delete(peerId);
-          }
-          clients.set(peerId, { ws, userId, peerId });
+          clients.set(peerId, { ws, userId, peerId, proven });
           botDetector.onRegister(peerId);
           // Send registered ack so client knows it's safe to send chat-read frames
           if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'registered', peerId, userId }));
@@ -534,15 +543,9 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
           broadcastToRoom(data.roomId, peerId, { type: 'chatroom-message', roomId: data.roomId, data: data.data });
           break;
 
-        case 'register-presence': {
-          const presenceUserId = sanitizeId(String(data.userId || ''), 200);
-          if (presenceUserId && peerId) {
-            userId = presenceUserId;
-            const existing = clients.get(peerId);
-            if (existing) existing.userId = presenceUserId;
-          }
+        case 'register-presence':
+          // Identity is fixed by the proven register frame; presence frames cannot change it.
           break;
-        }
 
         case 'ping':
           if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'pong' }));
@@ -565,7 +568,9 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
   });
 
   ws.on('close', () => {
-    if (peerId) {
+    // Only the socket that still owns the entry may remove it. A re-registered peerId's old
+    // socket closes after the new one took over and must not evict the new owner.
+    if (peerId && clients.get(peerId)?.ws === ws) {
       clients.delete(peerId);
       rooms.forEach((peers, roomId) => { peers.delete(peerId); if (peers.size === 0) rooms.delete(roomId); });
       broadcast({ type: 'peer-left', peerId });
@@ -579,6 +584,7 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
     message:        'Connected to P2P relay',
     timestamp:      Date.now(),
     wireFilterMode: ws._wireFilterMode,
+    regNonce,
   }));
 });
 

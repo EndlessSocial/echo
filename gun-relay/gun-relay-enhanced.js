@@ -418,6 +418,31 @@ async function admittedToNamespace(soul, data) {
   return false;
 }
 
+/**
+ * Ack a client put. Puts touching full content records are acked only after the same
+ * namespace gate flushNode applies, so a write that will never reach durable storage gets
+ * an err ack instead of a false ok. Everything else keeps the immediate ack.
+ */
+function ackPut(ws, m) {
+  const send = (body) => {
+    if (ws.readyState !== 1) return;
+    try { ws.send(JSON.stringify({ '@': m['#'], ...body, '#': Math.random().toString(36).slice(2, 11) })); }
+    catch { /* socket closed between check and send */ }
+  };
+  const contentSouls = Object.keys(m.put).filter((soul) => CONTENT_SOUL_RE.test(soul));
+  if (contentSouls.length === 0 || !dbConnected) { send({ ok: 1 }); return; }
+  Promise.all(contentSouls.map((soul) => {
+    const node = m.put[soul] || {};
+    // A partial update right after creation may still be sitting in the flush buffer.
+    const buffered = nodeBuffer.get(soul);
+    const data = node.dataVersion === undefined && buffered?.dataVersion === NAMESPACE
+      ? { ...node, dataVersion: NAMESPACE, id: node.id ?? buffered.id } : node;
+    return admittedToNamespace(soul, data);
+  }))
+    .then((results) => send(results.every(Boolean) ? { ok: 1 } : { err: 'write rejected: record is not in the active namespace' }))
+    .catch(() => send({ ok: 1 }));
+}
+
 async function flushNode(soul) {
   if (!dbConnected || !nodeBuffer.has(soul)) return;
   const data = nodeBuffer.get(soul);
@@ -737,9 +762,7 @@ setImmediate(() => {
           // Ack puts immediately — guaranteed ref to originating socket here.
           if (m['#'] && m.put && !m['@'] && ws.readyState === 1
             && !Object.keys(m.put).some(protectedReactionSoul)) {
-            try {
-              ws.send(JSON.stringify({ '@': m['#'], ok: 1, '#': Math.random().toString(36).slice(2, 11) }));
-            } catch { /* socket closed between check and send */ }
+            ackPut(ws, m);
           }
 
           // Presence registration: { type: 'register-presence', userId: '...' }
@@ -1210,7 +1233,9 @@ app.get('/health', async (req, res) => {
 app.get('/', (req, res) => {
   const proto = NODE_ENV === 'production' ? 'wss'   : 'ws';
   const http_ = NODE_ENV === 'production' ? 'https' : 'http';
-  const host  = req.get('host') || `localhost:${PORT}`;
+  // Host is client-supplied; only a plain hostname[:port] is echoed into the page.
+  const rawHost = req.get('host') || '';
+  const host  = /^[a-z0-9.-]+(:\d+)?$/i.test(rawHost) ? rawHost : `localhost:${PORT}`;
   res.send(`<!DOCTYPE html><html><head><meta charset="UTF-8"><title>Gun Relay</title>
   <style>body{font-family:sans-serif;background:#667eea;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0}
   .card{background:#fff;border-radius:12px;padding:40px;max-width:500px;width:100%}

@@ -64,6 +64,7 @@ import { SignalSession, SignalPublicBundle, SignalEnvelope, SIGNAL_WIRE_VERSION,
 import { compareMessages } from '../utils/messageOrder';
 import type { StoredChatMessage, SyncStatus } from '../types/social';
 import { safeRemoteMediaUrl, safeBlobMime } from '../utils/mediaSafety';
+import { RequestAuthService } from './requestAuthService';
 
 /**
  * First open Gun wire. With ownOnly=true only OUR relay's wire qualifies: presence/chat control
@@ -260,6 +261,8 @@ class ChatService {
   private seq            = 0;
   private shuttingDown        = false;
   private wsRegistered        = false;        // true once relay confirms 'registered'
+  private registerSentOn: WebSocket | null = null; // socket our register frame went out on
+  private registerFallbackTimer: number | null = null;
   private pendingReadRecipients = new Set<string>(); // markAsRead calls before registered
 
   private reconnectTimer:   number | null = null;
@@ -1351,7 +1354,11 @@ class ChatService {
       this.wsPingUnsupported = false; this.wsPingMisses = 0;
       this.lastRx = Date.now();
       this.startHeartbeat();
-      this.ws?.send(JSON.stringify({ type: 'register', peerId: this.peerId, userId: this.userId }));
+      // Register once the relay's welcome frame arrives: it carries the nonce our key signs to
+      // prove we own this.userId. An older relay sends no nonce; register unsigned after a wait.
+      const sock = this.ws;
+      if (this.registerFallbackTimer) clearTimeout(this.registerFallbackTimer);
+      this.registerFallbackTimer = window.setTimeout(() => { void this.sendRegister(sock, ''); }, 3_000);
       this.registerPresenceOnRelay();
       this.refreshConnected();
     };
@@ -1421,8 +1428,23 @@ class ChatService {
    * Handle incoming WS frames.
    * 'chat-message' is the PRIMARY real-time delivery path (fast, no Gun latency).
    */
+  private async sendRegister(sock: WebSocket | null, nonce: string): Promise<void> {
+    if (!sock || sock !== this.ws || this.registerSentOn === sock) return;
+    this.registerSentOn = sock;
+    if (this.registerFallbackTimer) { clearTimeout(this.registerFallbackTimer); this.registerFallbackTimer = null; }
+    const proof = await RequestAuthService.registerProof(nonce, this.peerId, this.userId).catch(() => null);
+    if (sock.readyState !== WebSocket.OPEN) return;
+    const frame: Record<string, string> = { type: 'register', peerId: this.peerId, userId: this.userId };
+    if (proof) frame.proof = proof;
+    try { sock.send(JSON.stringify(frame)); } catch { }
+  }
+
   private async handleWsMessage(data: any): Promise<void> {
     switch (data?.type) {
+      case 'welcome': {
+        void this.sendRegister(this.ws, typeof data.regNonce === 'string' ? data.regNonce : '');
+        break;
+      }
       case 'registered': {
         // Relay confirmed our register frame is fully processed — safe to send chat-read now
         this.wsRegistered = true;
