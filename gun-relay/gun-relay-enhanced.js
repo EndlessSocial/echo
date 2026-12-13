@@ -37,13 +37,15 @@ function verifyPresenceProof(userId, ts, sig, now = Date.now()) {
 // order equals expiry order (fixed TTL), so the sweep can stop at the first live entry.
 const _usedPresenceProofs = new Map();
 function consumePresenceProof(sig) {
+  // Hex is case-insensitive: key on the canonical form so an upper-cased copy is the same proof.
+  const key = String(sig).toLowerCase();
   const now = Date.now();
   for (const [key, expiresAt] of _usedPresenceProofs) {
     if (expiresAt > now) break;
     _usedPresenceProofs.delete(key);
   }
-  if (_usedPresenceProofs.has(sig)) return false;
-  _usedPresenceProofs.set(sig, now + 11 * 60_000);
+  if (_usedPresenceProofs.has(key)) return false;
+  _usedPresenceProofs.set(key, now + 11 * 60_000);
   return true;
 }
 import { createContentFirewall, installContentFirewall } from '../content-firewall.js';
