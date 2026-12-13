@@ -55,7 +55,7 @@
       <h3 class="post-title">{{ plainText(post.title) }}</h3>
 
       <div v-if="post.content" class="post-excerpt">
-        {{ truncated ? truncateText(post.content, 200) : post.content }}
+        {{ truncated ? truncateText(plainText(post.content), 200) : plainText(post.content) }}
         <button v-if="post.content.length > 200" class="post-read-more" @click.stop="truncated = !truncated">
           {{ truncated ? $ui("Read more") : $ui("Show less") }}
         </button>
@@ -70,12 +70,12 @@
           :alt="post.title"
         />
         <img
-          v-else-if="post.imageThumbnail || post.imageIPFS"
-          :src="post.imageThumbnail || `https://ipfs.filebase.io/ipfs/${post.imageIPFS}`"
+          v-else-if="mainImageSrc"
+          :src="mainImageSrc"
           :alt="post.title"
           class="post-media-img"
           loading="lazy"
-          @error="(e: any) => { if (post.imageIPFS && e.target.src !== `https://ipfs.filebase.io/ipfs/${post.imageIPFS}`) e.target.src = `https://ipfs.filebase.io/ipfs/${post.imageIPFS}`; }"
+          @error="(e: any) => { if (ipfsImageUrl && e.target.src !== ipfsImageUrl) e.target.src = ipfsImageUrl; }"
           @click.stop="lightboxOpen = true"
         />
         <!-- Video: use IPFS CID path with skeleton while async component loads -->
@@ -107,7 +107,7 @@
       <ImageLightbox
         v-if="postCids.length <= 1"
         :open="lightboxOpen"
-        :srcs="[post.imageThumbnail || `https://ipfs.filebase.io/ipfs/${post.imageIPFS}`]"
+        :srcs="mainImageSrc ? [mainImageSrc] : []"
         :alt="post.title"
         @close="lightboxOpen = false"
       />
@@ -247,6 +247,12 @@ defineEmits(['click', 'upvote', 'downvote', 'comments', 'moderation-submit', 'ta
 const revealed     = ref(false);
 const truncated    = ref(true);
 const lightboxOpen = ref(false);
+// Legacy `img-…` ids are Gun-stored thumbnails, not IPFS CIDs — never build a gateway URL from them.
+const ipfsImageUrl = computed(() => {
+  const cid = props.post.imageIPFS;
+  return cid && !cid.startsWith('img-') ? `https://ipfs.filebase.io/ipfs/${cid}` : '';
+});
+const mainImageSrc = computed(() => props.post.imageThumbnail || ipfsImageUrl.value);
 const postCids     = computed(() => (props.post.imageCids || '').split(',').filter(Boolean));
 const nostrCopied  = ref(false);
 
