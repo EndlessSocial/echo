@@ -54,14 +54,19 @@ export function broadcastToRoom(roomId, excludeId, msg) {
 }
 
 // ─── Connection handler ───────────────────────────────────────────────────────
-import { ALLOWED_ORIGINS } from './config.js';
+// Any client may connect: other frontends, self-hosted copies, the Android app, bots. What a
+// connection may do rests on signatures and key proofs, not on where it came from.
+// The one origin-sensitive thing is the OAuth session cookie, which browsers attach to WS
+// upgrades from any site. It is honoured only for first-party pages, so a third-party page
+// cannot open a relay connection that rides a visitor's session.
+const FIRST_PARTY_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)*endless\.(social|sbs)$/i;
+export function isFirstPartyOrigin(origin) {
+  return FIRST_PARTY_ORIGIN_RE.test(String(origin || ''));
+}
 
 wss.on('connection', (ws, req) => {
-  const wsOrigin = String(req.headers.origin || '');
-  if (!wsOrigin || !ALLOWED_ORIGINS.includes(wsOrigin)) {
-    ws.close(1008, 'origin not allowed');
-    return;
-  }
+  const firstParty = isFirstPartyOrigin(req.headers.origin);
+  const sessionFor = () => (firstParty ? getSecureSession(req) : Promise.resolve(null));
 
   let peerId = null;
   let userId = null;
@@ -90,7 +95,7 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
       // Skip rate limiting for heartbeats
       if (data.type !== 'ping' && data.type !== 'pong') {
         if (data.type === 'request-pow') {
-          const sessionUser = sessionUserCache || await getSecureSession(req);
+          const sessionUser = sessionUserCache || await sessionFor();
           if (sessionUser) sessionUserCache = sessionUser;
           identityTier = resolveWsIdentityTier(sessionUser, data.identityUsername);
         }
@@ -204,7 +209,7 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
 
       switch (data.type) {
         case 'register': {
-          const sessionUser = await getSecureSession(req);
+          const sessionUser = await sessionFor();
           const sessionSub  = sanitizeId(String(sessionUser?.sub || ''), 128);
           const rawPeerId   = sanitizeId(String(data.peerId  || ''), 128);
           const rawUserId   = sanitizeId(String(data.userId  || ''), 200);
@@ -555,7 +560,7 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
           const deviceId = data.deviceId || peerId;
           const action   = data.action || 'default';
           const botScore = botDetector.getScore(peerId || peerIp);
-          const sessionUser = sessionUserCache || await getSecureSession(req);
+          const sessionUser = sessionUserCache || await sessionFor();
           if (sessionUser) sessionUserCache = sessionUser;
           const resolvedTier = resolveWsIdentityTier(sessionUser, data.identityUsername);
           identityTier = resolvedTier;
