@@ -15,7 +15,7 @@ import { indexContent, writeCategrisationResult } from './search.js';
 import { getChatRoomId, storeChatMessage, markMessagesAsRead, markMessagesDelivered, getPendingMessagesForUser } from './chat.js';
 import { queueForCategorisation, markAlreadyCategorised } from './auto-categorise.js';
 import { NAMESPACE } from '../shared-validation/namespace.js';
-import { newRegisterNonce, verifyRegisterProof } from './request-auth.js';
+import { newRegisterNonce, verifyRegisterProof, isFirstPartyRequest } from './request-auth.js';
 
 // Spam-filter mode is server policy. It used to come from a client upgrade header, so any
 // client could opt its own traffic out of enforcement.
@@ -57,15 +57,11 @@ export function broadcastToRoom(roomId, excludeId, msg) {
 // Any client may connect: other frontends, self-hosted copies, the Android app, bots. What a
 // connection may do rests on signatures and key proofs, not on where it came from.
 // The one origin-sensitive thing is the OAuth session cookie, which browsers attach to WS
-// upgrades from any site. It is honoured only for first-party pages, so a third-party page
-// cannot open a relay connection that rides a visitor's session.
-const FIRST_PARTY_ORIGIN_RE = /^https:\/\/([a-z0-9-]+\.)*endless\.(social|sbs)$/i;
-export function isFirstPartyOrigin(origin) {
-  return FIRST_PARTY_ORIGIN_RE.test(String(origin || ''));
-}
+// upgrades from any site. It is honoured only for exact first-party origins (request-auth.js),
+// so a third-party page cannot open a relay connection that rides a visitor's session.
 
 wss.on('connection', (ws, req) => {
-  const firstParty = isFirstPartyOrigin(req.headers.origin);
+  const firstParty = isFirstPartyRequest(req);
   const sessionFor = () => (firstParty ? getSecureSession(req) : Promise.resolve(null));
 
   let peerId = null;

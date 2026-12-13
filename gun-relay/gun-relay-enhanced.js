@@ -21,6 +21,16 @@ import { registerCategoriseRoutes } from './mod-categorise-routes.js';
 import { validateSearchQuery, validateSoulPath } from '../shared-validation/index.js';
 import { ErrorCodes, makeError } from '../shared-validation/errors.js';
 import { NAMESPACE, NAMESPACE_EPOCH_MS, idTimestamp } from '../shared-validation/namespace.js';
+import { verifyRawSchnorr } from '../shared-validation/signatures.js';
+
+// Presence claims must be signed by the key they name (same format as
+// relay-server/request-auth.js verifyPresenceProof), so nobody can make another user look online.
+function verifyPresenceProof(userId, ts, sig, now = Date.now()) {
+  if (typeof userId !== 'string' || !/^[0-9a-f]{64}$/i.test(userId)) return false;
+  if (!Number.isSafeInteger(ts) || Math.abs(now - ts) > 5 * 60_000) return false;
+  if (typeof sig !== 'string' || !/^[0-9a-f]{128}$/i.test(sig)) return false;
+  return verifyRawSchnorr(`interpoll/presence/v1:${ts}:${userId}`, sig, userId);
+}
 import { createContentFirewall, installContentFirewall } from '../content-firewall.js';
 import fs from 'fs';
 
@@ -766,7 +776,8 @@ setImmediate(() => {
           }
 
           // Presence registration: { type: 'register-presence', userId: '...' }
-          if (m.type === 'register-presence' && m.userId) {
+          if (m.type === 'register-presence' && m.userId && !_registeredPeerId
+            && verifyPresenceProof(m.userId, m.ts, m.sig)) {
             _registeredPeerId = m.userId;
             if (!_peerSockets.has(m.userId)) _peerSockets.set(m.userId, new Set());
             _peerSockets.get(m.userId).add(ws);

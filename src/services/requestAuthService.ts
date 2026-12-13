@@ -16,6 +16,15 @@ export class RequestAuthService {
     return CryptoService.sign(`interpoll/ws-register/v1:${nonce}:${peerId}:${userId}`, privateKey);
   }
 
+  /** Signs a presence claim for the Gun relay. Null when we don't hold `userId`'s key. */
+  static async presenceProof(userId: string): Promise<{ ts: number; sig: string } | null> {
+    if (!HEX64.test(userId)) return null;
+    const privateKey = await this.privateKeyFor(userId);
+    if (!privateKey) return null;
+    const ts = Date.now();
+    return { ts, sig: CryptoService.sign(`interpoll/presence/v1:${ts}:${userId}`, privateKey) };
+  }
+
   /**
    * Authorization header for an upload endpoint. Signed with our key when `account` is ours
    * (or omitted); otherwise the legacy `Bearer <account>` claim.

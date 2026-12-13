@@ -15,7 +15,7 @@ vi.mock('../src/services/keyService', () => ({
 
 import { RequestAuthService } from '../src/services/requestAuthService';
 // @ts-expect-error — plain JS relay module
-import { verifyRegisterProof, verifySignedRequest } from '../relay-server/request-auth.js';
+import { verifyRegisterProof, verifySignedRequest, verifyPresenceProof, isFirstPartyRequest } from '../relay-server/request-auth.js';
 // @ts-expect-error — plain JS shared module
 import { ReplayProtector } from '../shared-validation/replay.js';
 
@@ -51,6 +51,28 @@ describe('relay request auth interop (browser signer ↔ relay verifier)', () =>
     expect(verifySignedRequest(reqWith(header), 'chat-media')).toBeNull();
     expect(verifySignedRequest(reqWith(header), 'upload-video', Date.now() + 10 * 60_000)).toBeNull();
     expect(verifySignedRequest(reqWith(`Bearer ${PUB}`), 'upload-video')).toBeNull();
+  });
+});
+
+describe('presence and first-party session gating', () => {
+  it('a browser presence proof verifies on the relay and only for its user', async () => {
+    const p = await RequestAuthService.presenceProof(PUB);
+    expect(p).not.toBeNull();
+    expect(verifyPresenceProof(PUB, p!.ts, p!.sig)).toBe(true);
+    expect(verifyPresenceProof(PUB, p!.ts + 1, p!.sig)).toBe(false);
+    expect(verifyPresenceProof(PUB, p!.ts, p!.sig, p!.ts + 10 * 60_000)).toBe(false);
+  });
+
+  it('honours sessions only for exact first-party origins', () => {
+    const r = (headers: Record<string, string>) => isFirstPartyRequest({ headers });
+    expect(r({ origin: 'https://endless.social' })).toBe(true);
+    expect(r({ origin: 'https://interpoll.endless.social' })).toBe(true);
+    expect(r({ origin: 'https://games.endless.social' })).toBe(false);
+    expect(r({ origin: 'https://endless.sbs' })).toBe(false);
+    expect(r({ origin: 'https://evil.example' })).toBe(false);
+    expect(r({ origin: 'http://localhost:5173' })).toBe(false);
+    expect(r({})).toBe(true);
+    expect(r({ 'sec-fetch-site': 'cross-site' })).toBe(false);
   });
 });
 

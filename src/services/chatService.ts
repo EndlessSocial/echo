@@ -1336,7 +1336,13 @@ class ChatService {
   }
 
   registerPresenceOnRelay(): void {
-    const frame = JSON.stringify({ type: 'register-presence', userId: this.userId });
+    void this.sendPresence();
+  }
+
+  /** The Gun relay only accepts presence signed by the key it names (see RequestAuthService). */
+  private async sendPresence(): Promise<void> {
+    const proof = await RequestAuthService.presenceProof(this.userId).catch(() => null);
+    const frame = JSON.stringify({ type: 'register-presence', userId: this.userId, ...(proof ?? {}) });
     const wire = getGunWire(GunService.getGun(), true);
     if (wire?.readyState === WebSocket.OPEN) { try { wire.send(frame); } catch { } }
     if (this.ws?.readyState === WebSocket.OPEN) { try { this.ws.send(frame); } catch { } }

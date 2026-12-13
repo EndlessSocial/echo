@@ -53,6 +53,34 @@ export function legacyBearer(req) {
   return header.startsWith('Bearer ') ? header.slice(7).trim() : '';
 }
 
+// Pages allowed to use the OAuth session cookie. Exact origins only: other endless.social
+// subdomains host unrelated apps, and endless.sbs is no longer ours.
+export const FIRST_PARTY_ORIGINS = new Set([
+  'https://endless.social',
+  'https://www.endless.social',
+  'https://interpoll.endless.social',
+  'https://interpoll2.endless.social',
+]);
+
+/**
+ * True when a request may carry the session: an exact first-party Origin, or no Origin and not
+ * marked cross-site by the browser (same-origin GETs, non-browser clients). Anything else is
+ * served anonymously, so a third-party page cannot ride a visitor's session (CSRF / CSWSH).
+ */
+export function isFirstPartyRequest(req) {
+  const origin = req.headers.origin;
+  if (origin) return FIRST_PARTY_ORIGINS.has(String(origin));
+  return req.headers['sec-fetch-site'] !== 'cross-site';
+}
+
+/** Presence claim: sig over `interpoll/presence/v1:<ts>:<userId>`, ts within ±5 min. */
+export function verifyPresenceProof(userId, ts, sig, now = Date.now()) {
+  if (typeof userId !== 'string' || !HEX64.test(userId)) return false;
+  if (!Number.isSafeInteger(ts) || Math.abs(now - ts) > SIGNED_REQUEST_MAX_SKEW_MS) return false;
+  if (typeof sig !== 'string' || !HEX128.test(sig)) return false;
+  return verifyRawSchnorr(`interpoll/presence/v1:${ts}:${userId}`, sig, userId);
+}
+
 export function timingSafeEqualStr(a, b) {
   const ab = Buffer.from(String(a ?? ''), 'utf8');
   const bb = Buffer.from(String(b ?? ''), 'utf8');
