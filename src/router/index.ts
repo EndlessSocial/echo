@@ -95,6 +95,11 @@ export const routes: Array<RouteRecordRaw> = [
     component: () => import('../views/ClaimUsernamePage.vue')
   },
   { path: '/auth/callback', name: 'AuthCallback', component: () => import('../views/AuthCallbackPage.vue') },
+  // Static info pages: plain copy, no peer access, rendered without the boot loader.
+  ...(['pricing', 'solutions', 'platform', 'faq', 'compare'] as const).map(page => ({
+    path: `/${page}`, name: `Info-${page}`, meta: { static: true },
+    component: () => import('../views/InfoPage.vue'), props: { page },
+  })),
   // Catch-all
   { path: '/:pathMatch(.*)*', redirect: '/home' }
 ];

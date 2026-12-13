@@ -1,4 +1,5 @@
 // src/stores/postStore.ts
+import { plainText } from '../utils/plainText';
 import { defineStore } from 'pinia';
 import { ref, computed, shallowRef, triggerRef, watchEffect } from 'vue';
 import { Post, PostService } from '../services/postService';
@@ -730,7 +731,7 @@ export const usePostStore = defineStore('post', () => {
       const post = await PostService.createPost({
         communityId: data.communityId, authorId: currentUser.id,
         authorName, authorShowRealName: showRealName,
-        title: data.title, content: data.content,
+        title: plainText(data.title), content: plainText(data.content),
         // Video fields — only present when user attached a video
         ...(data.videoCID          ? { videoCID:          data.videoCID }          : {}),
         ...(data.videoThumbnailCID ? { videoThumbnailCID: data.videoThumbnailCID } : {}),
@@ -754,7 +755,7 @@ export const usePostStore = defineStore('post', () => {
       try {
         const postEvent = await EventService.createPostEvent({
           id: post.id, communityId: data.communityId,
-          title: data.title, content: data.content, imageIPFS: post.imageIPFS,
+          title: plainText(data.title), content: plainText(data.content), imageIPFS: post.imageIPFS,
         });
         BroadcastService.broadcast('new-event', postEvent);
         WebSocketService.broadcast('new-event', postEvent);

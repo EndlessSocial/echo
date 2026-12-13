@@ -5,9 +5,9 @@
 <p align="center">
   <a href="https://endless.social"><img alt="Relay status" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Finterpoll.endless.social%2Fhealth&query=%24.status&label=live%20relay&color=3dff7a&labelColor=111" /></a>
   <a href="https://endless.social"><img alt="Clients connected" src="https://img.shields.io/badge/dynamic/json?url=https%3A%2F%2Finterpoll.endless.social%2Fhealth&query=%24.clients&label=clients%20connected&color=3dff7a&labelColor=111" /></a>
-  <a href="https://github.com/Interpoll1/decentralised/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/Interpoll1/decentralised?include_prereleases&color=3dff7a&labelColor=111" /></a>
-  <a href="https://github.com/Interpoll1/decentralised/commits/master"><img alt="Last commit" src="https://img.shields.io/github/last-commit/Interpoll1/decentralised?color=3dff7a&labelColor=111" /></a>
-  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/Interpoll1/decentralised?color=3dff7a&labelColor=111" /></a>
+  <a href="https://github.com/EndlessSocial/echo/releases"><img alt="Latest release" src="https://img.shields.io/github/v/release/EndlessSocial/echo?include_prereleases&color=3dff7a&labelColor=111" /></a>
+  <a href="https://github.com/EndlessSocial/echo/commits/master"><img alt="Last commit" src="https://img.shields.io/github/last-commit/EndlessSocial/echo?color=3dff7a&labelColor=111" /></a>
+  <a href="LICENSE"><img alt="License" src="https://img.shields.io/github/license/EndlessSocial/echo?color=3dff7a&labelColor=111" /></a>
 </p>
 
 <p align="center">
@@ -128,6 +128,8 @@ Echo is meant to be harder to censor and tamper with. It isn't unbreakable, and 
 - Per-post pseudonyms change the name people see, not who signed it. Every post carries your public key, so anyone reading the network can link your posts to each other.
 - Invite codes for private polls are stored on the network today, so they keep casual visitors out rather than a determined one. Don't use them for high-stakes votes yet.
 - "Hide results until people vote" is honoured everywhere in the app, but the counts themselves are public on the network.
+- Your signing key is stored unencrypted in the browser. Anything that can read your browser profile, or run script on the page, can copy it.
+- Signatures catch forged content, not removal. A hostile peer can still try to blank records in the shared graph.
 
 ## Run it locally
 
@@ -183,7 +185,7 @@ npm run desktop:dev       # dev window
 npm run desktop:build     # release build and installers
 ```
 
-Linux builds need `webkit2gtk-4.1`, `libsoup-3.0` and Rust. Windows and macOS installers have to be built on those systems. The Windows installer is produced by [`release-windows.yml`](.github/workflows/release-windows.yml) whenever a `v*` tag is pushed, and it lands on the [Releases page](https://github.com/Interpoll1/decentralised/releases), the only official place to download it.
+Linux builds need `webkit2gtk-4.1`, `libsoup-3.0` and Rust. Windows and macOS installers have to be built on those systems. The Windows installer is produced by [`release-windows.yml`](.github/workflows/release-windows.yml) whenever a `v*` tag is pushed, and it lands on the [Releases page](https://github.com/EndlessSocial/echo/releases), the only official place to download it.
 
 The Android app uses [Capacitor](https://capacitorjs.com). `npm run cap:android` builds the web bundle, syncs it into `android/` and opens Android Studio.
 
@@ -200,7 +202,7 @@ Windows releases are signed for free by [SignPath.io](https://signpath.io), usin
 ```
 src/                 Vue 3 + Pinia app: components, views, services, stores
 community-relay/     Relay kit and installers for self-hosting
-relay-server/        Production WebSocket relay, OAuth, vote authorization
+relay-server/        Production WebSocket relay, OAuth, vote authorization (partial source, see above)
 gun-relay/           Production Gun relay
 shared-validation/   Validation shared by the app and the relays
 src-tauri/           Desktop wrapper

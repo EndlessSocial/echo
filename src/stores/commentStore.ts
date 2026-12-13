@@ -13,6 +13,7 @@
 // and the service owns durability. The store renders the local mirror
 // immediately and merges the graph on top as it arrives.
 
+import { plainText } from '../utils/plainText';
 import { defineStore } from 'pinia';
 import { computed, ref } from 'vue';
 import { CommentService } from '../services/commentService';
@@ -235,7 +236,7 @@ export const useCommentStore = defineStore('comment', () => {
         ? (profile.customUsername || profile.displayName || profile.username)
         : generatePseudonym(data.postId, profile.id),
       authorShowRealName: showRealName,
-      content: data.content.trim(),
+      content: plainText(data.content).trim(),
       parentId: data.parentId,
     });
 

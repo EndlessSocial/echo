@@ -36,7 +36,7 @@
         <!-- Body -->
         <div class="comment-body">
           <p v-if="forged" class="cc-forged" role="note">{{ $ui("This comment was changed by someone other than its author, so Echo hid it.") }}</p>
-          <p v-else>{{ comment.content }}</p>
+          <p v-else>{{ plainText(comment.content) }}</p>
         </div>
       </div>
 
@@ -113,6 +113,7 @@ import { UserService } from '../services/userService';
 import { ChatInviteService } from '../services/chatInviteService';
 import { formatTrustedIdentityLabel } from '../utils/identityTrust';
 import { checkContent } from '../utils/contentGuard';
+import { plainText } from '../utils/plainText';
 import { useBurst } from '../composables/useBurst';
 
 const props = withDefaults(defineProps<{

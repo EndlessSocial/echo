@@ -1604,6 +1604,31 @@ server.on('request', async (req, res) => {
     return;
   }
 
+  // ── Visitor funnel beacon (landing page + app) ─────────────────────────────
+  // GET /api/visit.js — drop-in tracker for the SSR landing page.
+  if (req.method === 'GET' && url.pathname === '/api/visit.js') {
+    res.writeHead(200, { 'Content-Type': 'application/javascript; charset=utf-8', 'Cache-Control': 'public, max-age=3600' });
+    res.end("(function(){try{var s=document.currentScript,o=s?new URL(s.src).origin:'',k='echo:vid',v=localStorage.getItem(k);if(!v){v=crypto.randomUUID?crypto.randomUUID():String(Math.random()).slice(2)+Date.now();localStorage.setItem(k,v);}var b=JSON.stringify({vid:v,event:'landing_view',path:location.pathname,referrer:document.referrer||''});if(!(navigator.sendBeacon&&navigator.sendBeacon(o+'/api/visit',new Blob([b],{type:'text/plain'}))))fetch(o+'/api/visit',{method:'POST',body:b,keepalive:true});}catch(e){}})();");
+    return;
+  }
+  // POST /api/visit — { vid, event, path?, referrer? }. Deduped per visitor/event/day.
+  if (req.method === 'POST' && url.pathname === '/api/visit') {
+    parseBodyWithLimit(req, res, 2048).then(async (data) => {
+      if (!data) return;
+      const VISIT_EVENTS = new Set(['landing_view', 'app_open', 'onboarding_start', 'account_created', 'login']);
+      const vid = typeof data.vid === 'string' && /^[\w-]{8,64}$/.test(data.vid) ? data.vid : null;
+      const event = VISIT_EVENTS.has(data.event) ? data.event : null;
+      if (!vid || !event || !db) { res.writeHead(204); res.end(); return; }
+      const clip = (v) => (typeof v === 'string' ? v.slice(0, 255) : null);
+      let referrer = clip(data.referrer);
+      try { if (referrer) referrer = new URL(referrer).host || null; } catch { referrer = null; }
+      try {
+        await db.execute(`INSERT IGNORE INTO visitor_events (vid, event, day, path, referrer, created_at) VALUES (?, ?, UTC_DATE(), ?, ?, ?)`, [vid, event, clip(data.path), referrer, Date.now()]);
+      } catch { /* best effort */ }
+      res.writeHead(204); res.end();
+    }); return;
+  }
+
   // ═══════════════════════════════════════════════════════════════════════════
   // ── ADMIN / MOD API ────────────────────────────────────────────────────────
   // ═══════════════════════════════════════════════════════════════════════════
@@ -1812,6 +1837,46 @@ server.on('request', async (req, res) => {
       const limit = Math.min(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 200);
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify(botDetector.snapshot(limit)));
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/admin/mod/visitors') {
+      try {
+        const days = Math.min(Math.max(parseInt(url.searchParams.get('days') || '30', 10) || 30, 1), 365);
+        const since = `day >= UTC_DATE() - INTERVAL ${days} DAY`;
+        // Per-visitor flags over the window, then roll up.
+        const perVisitor = `SELECT vid,
+            MIN(day) AS first_day,
+            MAX(event='landing_view') AS landed,
+            MAX(event IN ('app_open','onboarding_start')) AS opened_app,
+            MAX(event='account_created') AS registered,
+            MAX(event='login') AS logged_in
+          FROM visitor_events WHERE ${since} GROUP BY vid`;
+        const [[t]] = await db.execute(`SELECT COUNT(*) AS visitors,
+            SUM(landed) AS landed,
+            SUM(landed AND NOT opened_app AND NOT registered AND NOT logged_in) AS bounced,
+            SUM(opened_app) AS openedApp,
+            SUM(registered) AS registered,
+            SUM(logged_in) AS loggedIn,
+            SUM(registered OR logged_in) AS converted
+          FROM (${perVisitor}) v`);
+        const [daily] = await db.execute(`SELECT first_day AS day, COUNT(*) AS newVisitors,
+            SUM(landed AND NOT opened_app AND NOT registered AND NOT logged_in) AS bounced,
+            SUM(registered) AS registered, SUM(logged_in) AS loggedIn
+          FROM (${perVisitor}) v GROUP BY first_day ORDER BY first_day DESC`);
+        const [referrers] = await db.execute(`SELECT COALESCE(referrer,'(direct)') AS referrer, COUNT(DISTINCT vid) AS visitors FROM visitor_events WHERE event='landing_view' AND ${since} GROUP BY referrer ORDER BY visitors DESC LIMIT 15`);
+        const n = (x) => Number(x || 0);
+        const landed = n(t.landed);
+        res.writeHead(200, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({
+          days,
+          totals: { visitors: n(t.visitors), landed, bounced: n(t.bounced), openedApp: n(t.openedApp), registered: n(t.registered), loggedIn: n(t.loggedIn), converted: n(t.converted) },
+          bounceRate: landed ? n(t.bounced) / landed : null,
+          conversionRate: n(t.visitors) ? n(t.converted) / n(t.visitors) : null,
+          daily: daily.map(r => ({ day: r.day, newVisitors: n(r.newVisitors), bounced: n(r.bounced), registered: n(r.registered), loggedIn: n(r.loggedIn) })),
+          referrers: referrers.map(r => ({ referrer: r.referrer, visitors: n(r.visitors) })),
+        }));
+      } catch (err) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: err.message })); }
       return;
     }
 

@@ -130,3 +130,9 @@ HANDOFF*.md
 # Root-level notes/handoffs (README.md stays)
 /CHANGES.md
 relay-push/.push-notifications.*.cjs
+
+# Local scratch / security reports (never publish)
+CLAUDE-SECURITY-*/
+InterPoll, Opened Up_files/
+interpollexp.html
+relay-push/.push-notifications.*.cjs

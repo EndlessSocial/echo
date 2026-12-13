@@ -255,6 +255,20 @@ export async function initMySQL() {
       ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
     `);
 
+    // Visitor funnel: one row per (visitor, event, day). Anonymous random id, no IP stored.
+    await db.execute(`
+      CREATE TABLE IF NOT EXISTS visitor_events (
+        vid        VARCHAR(64) NOT NULL,
+        event      VARCHAR(32) NOT NULL,
+        day        DATE        NOT NULL,
+        path       VARCHAR(255),
+        referrer   VARCHAR(255),
+        created_at BIGINT      NOT NULL,
+        PRIMARY KEY (vid, event, day),
+        KEY idx_event_day (event, day)
+      ) ENGINE=InnoDB DEFAULT CHARSET=utf8mb4;
+    `);
+
     // ── chat_messages live migrations (existing deployments) ─────────────────
     // These are no-ops on fresh installs where CREATE TABLE already has the
     // columns.  On existing deployments the table already exists so CREATE TABLE

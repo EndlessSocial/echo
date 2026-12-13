@@ -14,12 +14,14 @@ import { onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { IonPage, IonContent, IonSpinner } from '@ionic/vue';
 import { AuditService } from '../services/auditService';
+import { VisitorTrackingService } from '../services/visitorTrackingService';
 
 const router = useRouter();
 
 onMounted(async () => {
   // Validate the session cookie against the backend and cache the user
-  await AuditService.getCloudUser();
+  const cloudUser = await AuditService.getCloudUser();
+  if (cloudUser) VisitorTrackingService.track('login');
 
   // Navigate back to where the user was before login
   const returnUrl = AuditService.consumeReturnUrl();

@@ -142,7 +142,7 @@ function greetDevelopers() {
   try {
     console.log(
       '%c🐸 Hey, you opened the console.%c\nEcho is open source and run by people, not a company.\n'
-        + 'Poke around, break things, then help fix them: https://github.com/Interpoll1/decentralised\n'
+        + 'Poke around, break things, then help fix them: https://github.com/EndlessSocial/echo\n'
         + 'Psst: try the Konami code. Or just type "ribbit".',
       'color:#3dff7a;font:700 14px system-ui', 'color:inherit;font:12px system-ui',
     );

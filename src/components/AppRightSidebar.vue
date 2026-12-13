@@ -66,6 +66,12 @@
           <h2>{{ $ui("Echo") }}</h2>
           <p>{{ $ui("A peer-to-peer network built on GunDB. Content syncs across all peers — no central server required.") }}</p>
           <button class="ars-link ars-about-link" @click="router.push('/resilience')">{{ $ui("Learn more →") }}</button>
+          <nav class="ars-info-links" :aria-label="$ui('More about Echo')">
+            <router-link to="/platform">{{ $ui("How it works") }}</router-link>
+            <router-link to="/pricing">{{ $ui("Pricing") }}</router-link>
+            <router-link to="/faq">{{ $ui("FAQ") }}</router-link>
+            <router-link to="/compare">{{ $ui("Compare") }}</router-link>
+          </nav>
         </div>
         <BitMascot :size="56" :mood="bitMood" :title="bit.hasUsername === false ? 'Claim a username' : ''" :style="bit.hasUsername === false ? 'cursor:pointer' : ''" @click="onBitClick" />
       </div>
@@ -260,4 +266,7 @@ onMounted(async () => {
 <style>
 html.dark .app-right-sidebar .ars-section { border: 1px solid #2b332f !important; }
 html.dark .app-right-sidebar.app-right-sidebar, html.dark .app-right-sidebar .ars-sticky { border: 0 !important; background: transparent !important; background-image: none !important; box-shadow: none !important; }
+.ars-info-links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; }
+.ars-info-links a { color: inherit; opacity: .7; text-decoration: none; }
+.ars-info-links a:hover { opacity: 1; text-decoration: underline; }
 </style>

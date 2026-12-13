@@ -521,8 +521,19 @@ test('claiming a username shows progress, even when the relay never answers', as
   });
   await page.goto('/claim-username');
   await page.getByPlaceholder('e.g. alice').fill('frogfan42');
+  // The busy label can be gone within one frame, so record it instead of polling for it.
+  await page.evaluate(() => {
+    new MutationObserver((_, observer) => {
+      if (!document.body.textContent.includes('Claiming…')) return;
+      window.__sawClaiming = true;
+      observer.disconnect();
+    }).observe(document.body, { subtree: true, childList: true, characterData: true });
+  });
+  // The default issuer is preselected once loaded, so choose the unverified path explicitly.
+  await expect(page.getByText('admin@endless.social')).toBeVisible();
+  await page.getByText('No issuer — unverified').click();
   await page.getByRole('button', { name: 'Claim unverified username' }).click();
-  await expect(page.getByRole('button', { name: 'Claiming…' })).toBeDisabled();
+  await page.waitForFunction(() => window.__sawClaiming === true);
   await expect(page.getByText('Username claimed')).toBeVisible({ timeout: 15000 });
 });
 

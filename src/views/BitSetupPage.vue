@@ -161,6 +161,7 @@ import RestoreKeyForm from '../components/RestoreKeyForm.vue';
 import PasskeyVaultPanel from '../components/PasskeyVaultPanel.vue';
 import { useBitStore } from '../stores/bitStore';
 import RecoverNameForm from '../components/RecoverNameForm.vue';
+import { VisitorTrackingService } from '../services/visitorTrackingService';
 
 const ONBOARDING_KEY = 'interpoll_onboarding_complete';
 const MODERATION_KEY = 'interpoll_moderation_onboarding_complete';
@@ -183,7 +184,9 @@ const recoveringName = ref(false);
 const resumed = sessionStorage.getItem("interpoll_setup_resume");
 sessionStorage.removeItem("interpoll_setup_resume");
 const step = ref(resumed === "1" ? 1 : 0);
-function onRestored() { sessionStorage.setItem("interpoll_setup_resume", "1"); window.location.reload(); }
+// A restored identity is a login, not a new account (setup resumes after a reload).
+const restoredThisSession = !!resumed;
+function onRestored() { VisitorTrackingService.track('login'); sessionStorage.setItem("interpoll_setup_resume", "1"); window.location.reload(); }
 const busy = ref(false);
 const current = computed(() => STEPS[step.value]);
 
@@ -328,6 +331,7 @@ async function browseFirst() {
     applyRelay();
     applyFilter();
     localStorage.setItem(ONBOARDING_KEY, 'true');
+    if (!restoredThisSession) VisitorTrackingService.track('account_created');
     // They asked to look around, not for a tour; it stays one tap away in Settings.
     useBitStore().finishTour();
     await router.replace('/home');
@@ -337,6 +341,7 @@ const bitWrap = ref<HTMLElement | null>(null);
 const jumping = ref(false);
 async function finish() {
   localStorage.setItem(ONBOARDING_KEY, 'true');
+  if (!restoredThisSession) VisitorTrackingService.track('account_created');
   // Bit leaps off the page; the tour on the next screen catches him mid-air.
   const r = bitWrap.value?.getBoundingClientRect();
   if (r && !window.matchMedia('(prefers-reduced-motion: reduce)').matches) {
@@ -348,6 +353,7 @@ async function finish() {
 }
 
 onMounted(async () => {
+  VisitorTrackingService.track('onboarding_start');
   void loadSpaces();
   try {
     const { KeyService } = await import('../services/keyService');

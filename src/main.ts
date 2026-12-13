@@ -1,3 +1,4 @@
+import { VisitorTrackingService } from './services/visitorTrackingService';
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import { IonicVue } from '@ionic/vue';
@@ -142,6 +143,7 @@ if (mustRefuseFraming()) {
 } else Promise.all([router.isReady(), languageReady()]).then(() => {
   try {
     app.mount('#app');
+    VisitorTrackingService.track('app_open');
     // Ask the browser not to evict the identity store under storage pressure.
     try { void navigator.storage?.persist?.(); } catch { /* unsupported */ }
   } catch (err) {

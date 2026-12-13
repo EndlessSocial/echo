@@ -68,7 +68,7 @@
 
           <div class="post-body">
             <!-- Post Content -->
-            <div v-if="post.content" class="post-content" v-html="autoLink(post.content)"></div>
+            <div v-if="post.content" class="post-content" v-html="autoLink(plainText(post.content))"></div>
 
             <!-- Post Image -->
             <div v-if="postCids.length > 1" class="post-image">

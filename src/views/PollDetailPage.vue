@@ -189,36 +189,45 @@
               </button>
             </div>
           </div>
+          <PollInsights :poll="poll" :momentum="momentum" :results-visible="poll.showResultsBeforeVoting" />
           <h3 class="section-title">{{ $ui("Cast Your Vote") }}</h3>
           <p v-if="poll.allowMultipleChoices" class="section-subtitle"> {{ $ui("You can select multiple options") }} </p>
 
-          <!-- Multiple Choice (Checkboxes) -->
-          <ion-list v-if="poll.allowMultipleChoices && poll.options && poll.options.length > 0">
-            <ion-item v-for="(option, index) in poll.options" :key="`option-${index}-${option.id}`">
-              <ion-checkbox
-                :checked="selectedOptions.includes(option.id)"
-                :value="option.id"
-                @ionChange="toggleOption(option.id, $event.detail.checked)"
-                label-placement="end"
-                justify="start"
-                class="poll-option-control"
-              >{{ plainText(option.text) }}</ion-checkbox>
-            </ion-item>
-          </ion-list>
-
-          <!-- Single Choice (Radio Buttons) -->
-          <ion-radio-group v-else-if="!poll.allowMultipleChoices && poll.options && poll.options.length > 0" v-model="selectedOption">
-            <ion-list>
-              <ion-item v-for="(option, index) in poll.options" :key="`option-${index}-${option.id}`">
-                <ion-radio
-                  :value="option.id"
-                  label-placement="end"
-                  justify="start"
-                  class="poll-option-control"
-                >{{ plainText(option.text) }}</ion-radio>
-              </ion-item>
-            </ion-list>
-          </ion-radio-group>
+          <!-- Option cards (single + multiple choice) -->
+          <div v-if="poll.options && poll.options.length > 0" class="opt-list" :role="poll.allowMultipleChoices ? 'group' : 'radiogroup'">
+            <button
+              v-for="(option, index) in poll.options"
+              :key="`option-${index}-${option.id}`"
+              type="button"
+              class="opt-card"
+              :class="{ 'opt-card--on': isOptionChosen(option.id) }"
+              :style="{ '--opt-accent': optionAccent(index) }"
+              :role="poll.allowMultipleChoices ? 'checkbox' : 'radio'"
+              :aria-checked="isOptionChosen(option.id)"
+              @click="pickOption(option.id)"
+            >
+              <span class="opt-mark" :class="{ 'opt-mark--box': poll.allowMultipleChoices }">
+                <span class="opt-mark__dot"></span>
+              </span>
+              <span class="opt-accent"></span>
+              <span class="opt-body">
+                <span class="opt-title">{{ plainText(option.text) }}</span>
+                <span v-if="poll.showResultsBeforeVoting" class="opt-bar"><span class="opt-bar__fill" :style="{ width: `${getOptionPercent(option)}%` }"></span></span>
+              </span>
+              <Sparkline
+                v-if="poll.showResultsBeforeVoting && momentum.shareSeries(option.id).length >= 2"
+                :values="momentum.shareSeries(option.id)" :color="optionAccent(index)" :width="84" :height="26"
+                class="opt-spark"
+              />
+              <span v-if="poll.showResultsBeforeVoting" class="opt-stats">
+                <span class="opt-pct">{{ getOptionPercent(option) }}%</span>
+                <span class="opt-votes">{{ $count(option.votes, 'vote') }}</span>
+                <span v-if="(momentum.deltaPp(option.id) ?? 0) !== 0" class="opt-delta" :class="(momentum.deltaPp(option.id) ?? 0) > 0 ? 'opt-delta--up' : 'opt-delta--down'">
+                  {{ (momentum.deltaPp(option.id) ?? 0) > 0 ? '▲' : '▼' }} {{ Math.abs(momentum.deltaPp(option.id) ?? 0).toFixed(1) }} pp
+                </span>
+              </span>
+            </button>
+          </div>
 
           <div v-else class="empty-options">
             <p>{{ $ui("No options available for this poll") }}</p>
@@ -249,6 +258,7 @@
         <!-- Poll Results -->
         <div class="section">
           <h3 class="section-title">{{ $ui("Results") }}</h3>
+          <PollInsights v-if="hasVoted || pollEnded || poll.isPrivate" :poll="poll" :momentum="momentum" :results-visible="!!(poll.showResultsBeforeVoting || hasVoted || pollEnded)" />
 
           <div v-if="!poll.showResultsBeforeVoting && !hasVoted && !pollEnded" class="results-hidden">
             <ion-icon :icon="eyeOffOutline" size="large"></ion-icon>
@@ -367,6 +377,10 @@
 </template>
 <script setup lang="ts">
 import { plainText } from '@/utils/plainText';
+import { usePollMomentum } from '../composables/usePollMomentum';
+import { optionAccent } from '../utils/pollAccents';
+import PollInsights from '../components/poll/PollInsights.vue';
+import Sparkline from '../components/poll/Sparkline.vue';
 import { isForgedPoll } from '../utils/authorship';
 import { resultsVisible } from '../utils/resultsVisibility';
 import { rememberVote } from '../utils/resultsRecap';
@@ -374,7 +388,7 @@ import { relativeTime, ui, formatUi, remainingTime, countUi } from "../i18n";
 import { ref, computed, onMounted, onBeforeUnmount, watch } from 'vue';
 import DesktopPageShell from '../components/DesktopPageShell.vue';
 import { useRoute, useRouter } from 'vue-router';
-import { IonPage, IonHeader, IonToolbar, IonTitle, IonContent, IonButtons, IonBackButton, IonList, IonItem, IonLabel, IonCheckbox, IonRadio, IonRadioGroup, IonButton, IonIcon, IonChip, IonBadge, IonSpinner, toastController, onIonViewWillEnter } from '@ionic/vue';
+import { IonPage, IonHeader, IonToolbar, IonTitle, IonContent, IonButtons, IonBackButton, IonLabel, IonButton, IonIcon, IonChip, IonBadge, IonSpinner, toastController, onIonViewWillEnter } from '@ionic/vue';
 import {
   statsChartOutline,
   timeOutline,
@@ -438,6 +452,7 @@ const isLoading = ref(true);
 const isSubmitting = ref(false);
 const selectedOption = ref<string>('');
 const selectedOptions = ref<string[]>([]);
+const momentum = usePollMomentum(poll);
 const hasVoted = ref(false);
 const lastReceipt = ref<Receipt | null>(null);
 const currentUserId = ref('');
@@ -494,6 +509,13 @@ const canSubmitVote = computed(() => {
   return selectedOption.value !== '';
 });
 
+function isOptionChosen(optionId: string): boolean {
+  return poll.value?.allowMultipleChoices ? selectedOptions.value.includes(optionId) : selectedOption.value === optionId;
+}
+function pickOption(optionId: string) {
+  if (poll.value?.allowMultipleChoices) toggleOption(optionId, !selectedOptions.value.includes(optionId));
+  else selectedOption.value = optionId;
+}
 function toggleOption(optionId: string, checked: boolean) {
   selectedOptions.value = selectedOptions.value.filter(id => id !== optionId);
   if (checked) selectedOptions.value.push(optionId);
@@ -984,6 +1006,42 @@ async function copyAllLinks() {
   }
 }
 
+// ── Live tallies from peers ──────────────────────────────────────────────────
+// The store receives poll updates over WebSocket, BroadcastChannel and Gun;
+// follow them here, and poll the relay API while the page is visible so
+// other people's votes appear without a reload. Never step a tally backwards.
+const sumVotes = (p: Poll | null | undefined) => (p?.options || []).reduce((a, o) => a + (o.votes || 0), 0);
+function adoptIfNewer(incoming: Poll | null | undefined) {
+  if (!incoming || !poll.value || incoming.id !== poll.value.id || !incoming.options?.length) return;
+  if (incoming === poll.value) return;
+  if (sumVotes(incoming) < sumVotes(poll.value)) return;
+  poll.value = incoming;
+}
+watch(() => (poll.value ? pollStore.pollsMap.get(poll.value.id) : undefined), p => adoptIfNewer(p));
+
+async function refreshTallyFromRelay() {
+  const current = poll.value;
+  if (!current || current.isEncrypted || document.visibilityState !== 'visible') return;
+  try {
+    const res = await fetch(`${config.relay.api}/api/poll/${current.id}`);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (!data?.options?.length || poll.value?.id !== current.id) return;
+    if (sumVotes(data) <= sumVotes(poll.value)) return;
+    const byId = new Map<string, { votes?: number }>(data.options.map((o: { id: string; votes?: number }) => [o.id, o]));
+    pollStore.injectPoll({
+      ...poll.value!,
+      options: poll.value!.options.map(o => ({ ...o, votes: Math.max(o.votes || 0, byId.get(o.id)?.votes || 0) })),
+      totalVotes: Math.max(poll.value!.totalVotes || 0, data.totalVotes || 0),
+      ...(data.viewCount != null ? { viewCount: data.viewCount } : {}),
+      ...(data.uniqueViewers != null ? { uniqueViewers: data.uniqueViewers } : {}),
+    });
+    adoptIfNewer(pollStore.pollsMap.get(current.id));
+  } catch { /* offline: peers/Gun still feed the store */ }
+}
+const liveTimer = setInterval(() => { void refreshTallyFromRelay(); }, 15000);
+onBeforeUnmount(() => clearInterval(liveTimer));
+
 onMounted(() => {
   // Don't await chainStore.initialize() — it's slow and not needed to show the poll
   // Chain is initialized lazily when user votes
@@ -1004,6 +1062,44 @@ watch(
 
 
 <style scoped>
+.opt-list { display: flex; flex-direction: column; gap: 10px; margin: 8px 0 16px; }
+.opt-card {
+  display: flex; align-items: center; gap: 14px; width: 100%; text-align: left;
+  padding: 14px 18px; border-radius: 14px; cursor: pointer; font: inherit; color: inherit;
+  background: rgba(255,255,255,0.025);
+  border: 1px solid rgba(255,255,255,0.08);
+  transition: border-color .15s, background .15s, box-shadow .15s, transform .1s;
+}
+.opt-card:hover { border-color: rgba(255,255,255,0.18); background: rgba(255,255,255,0.045); }
+.opt-card:active { transform: scale(0.995); }
+.opt-card:focus-visible { outline: 2px solid var(--ion-color-primary); outline-offset: 2px; }
+.opt-card--on {
+  border-color: var(--ion-color-primary);
+  background: rgba(var(--ion-color-primary-rgb), 0.08);
+  box-shadow: 0 0 0 1px rgba(var(--ion-color-primary-rgb), 0.35), 0 0 24px rgba(var(--ion-color-primary-rgb), 0.15);
+}
+.opt-mark {
+  flex: none; width: 22px; height: 22px; border-radius: 50%;
+  border: 2px solid rgba(255,255,255,0.35); display: grid; place-items: center; transition: border-color .15s;
+}
+.opt-mark--box { border-radius: 6px; }
+.opt-mark__dot { width: 10px; height: 10px; border-radius: inherit; background: var(--ion-color-primary); transform: scale(0); transition: transform .15s; }
+.opt-card--on .opt-mark { border-color: var(--ion-color-primary); }
+.opt-card--on .opt-mark__dot { transform: scale(1); }
+.opt-accent { flex: none; width: 4px; align-self: stretch; min-height: 34px; border-radius: 2px; background: var(--opt-accent); }
+.opt-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
+.opt-title { font-size: 1.02rem; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
+.opt-bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,0.07); overflow: hidden; }
+.opt-bar__fill { display: block; height: 100%; background: var(--opt-accent); border-radius: inherit; transition: width .4s; }
+.opt-stats { flex: none; display: flex; flex-direction: column; align-items: flex-end; }
+.opt-pct { font-size: 1.15rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.opt-votes { font-size: .75rem; opacity: .6; font-variant-numeric: tabular-nums; }
+.opt-delta { font-size: .72rem; font-weight: 700; font-variant-numeric: tabular-nums; }
+.opt-delta--up { color: #2fd27a; }
+.opt-delta--down { color: #ff6b6b; }
+.opt-spark { flex: none; }
+@media (max-width: 520px) { .opt-spark { display: none; } }
+
 .poll-option-control {
   width: 100%;
   min-height: 48px;

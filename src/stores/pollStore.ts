@@ -1,4 +1,5 @@
 // src/stores/pollStore.ts
+import { plainText } from '../utils/plainText';
 import { rememberVote } from '../utils/resultsRecap';
 import { defineStore } from 'pinia';
 import { ref, computed, onScopeDispose, shallowRef, triggerRef, watchEffect } from 'vue';
@@ -440,6 +441,13 @@ export const usePollStore = defineStore('poll', () => {
     inviteCodeCount?: number;
     voteTrustPolicy?: import('../types/poll').VoteTrustPolicy;
   }) {
+    // Store user-written text as clean text: markup like "<b>Co</b>" is stripped on create.
+    data = {
+      ...data,
+      question: plainText(data.question),
+      ...(data.description !== undefined ? { description: plainText(data.description) } : {}),
+      options: data.options.map(o => plainText(o)),
+    };
     // Force refresh so we always get the latest customUsername, not a stale cache
     const user = await UserService.getCurrentUser(true);
     const showReal = user.showRealName === true;

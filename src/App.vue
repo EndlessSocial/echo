@@ -4,8 +4,8 @@
     <AppErrorBoundary>
       <!-- The outlet mounts as soon as the local warmup is done so Home can start fetching;
            the loader (a fixed overlay) stays on top until Home's first batch has landed. -->
-      <ion-router-outlet v-if="appReady" :animated="true" :animation="pageTransition" />
-      <AppLoader v-if="showLoader" />
+      <ion-router-outlet v-if="appReady || staticRoute" :animated="true" :animation="pageTransition" />
+      <AppLoader v-if="showLoader && !staticRoute" />
     </AppErrorBoundary>
     <template v-if="!embed">
       <GlobalCommandPalette :is-open="globalPaletteOpen" @close="closeGlobalPalette" />
@@ -52,6 +52,8 @@ const bootStore = useBootStore();
 // batch (HomePage caps that wait at 12s; FEED_HOLD_CAP_MS is a second safety net here).
 const holdForFeed = ref(false);
 const FEED_HOLD_CAP_MS = 14000;
+// Static info pages (/pricing, /faq, ...) need no peers or local data: never gate them.
+const staticRoute = computed(() => router.currentRoute.value.meta?.static === true);
 const showLoader = computed(() => !appReady.value || (holdForFeed.value && !bootStore.firstFeedReady));
 const globalPaletteOpen = ref(false);
 

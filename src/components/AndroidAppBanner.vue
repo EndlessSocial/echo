@@ -19,7 +19,7 @@ const DISMISS_KEY = 'interpoll_apk_banner_dismissed';
 
 const apkUrl: string =
   import.meta.env.VITE_ANDROID_APK_URL ||
-  'https://github.com/Interpoll1/decentralised/releases/download/android-latest/interpoll.apk';
+  'https://github.com/EndlessSocial/echo/releases/download/android-latest/interpoll.apk';
 
 function shouldShow(): boolean {
   if (Capacitor.isNativePlatform()) return false;
