@@ -31,6 +31,21 @@ function verifyPresenceProof(userId, ts, sig, now = Date.now()) {
   if (typeof sig !== 'string' || !/^[0-9a-f]{128}$/i.test(sig)) return false;
   return verifyRawSchnorr(`interpoll/presence/v1:${ts}:${userId}`, sig, userId);
 }
+
+// Each presence proof is accepted once: a frame forwarded to other peers can't be replayed to
+// fake someone's presence. Entries outlive the ±5 min validity window, then expire. Insertion
+// order equals expiry order (fixed TTL), so the sweep can stop at the first live entry.
+const _usedPresenceProofs = new Map();
+function consumePresenceProof(sig) {
+  const now = Date.now();
+  for (const [key, expiresAt] of _usedPresenceProofs) {
+    if (expiresAt > now) break;
+    _usedPresenceProofs.delete(key);
+  }
+  if (_usedPresenceProofs.has(sig)) return false;
+  _usedPresenceProofs.set(sig, now + 11 * 60_000);
+  return true;
+}
 import { createContentFirewall, installContentFirewall } from '../content-firewall.js';
 import fs from 'fs';
 
@@ -777,7 +792,7 @@ setImmediate(() => {
 
           // Presence registration: { type: 'register-presence', userId: '...' }
           if (m.type === 'register-presence' && m.userId && !_registeredPeerId
-            && verifyPresenceProof(m.userId, m.ts, m.sig)) {
+            && verifyPresenceProof(m.userId, m.ts, m.sig) && consumePresenceProof(m.sig)) {
             _registeredPeerId = m.userId;
             if (!_peerSockets.has(m.userId)) _peerSockets.set(m.userId, new Set());
             _peerSockets.get(m.userId).add(ws);
