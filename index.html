@@ -25,10 +25,10 @@
       content="Echo is a browser-first decentralized social and polling app for communities, posts, chat, and verifiable voting."
     />
     <title>Echo - decentralized polls, no company in control</title>
-    <link rel="canonical" href="https://endless.social/" />
     <meta name="keywords" content="polls, voting, community, discussions, opinions, interpoll" />
     <meta name="author" content="Echo" />
-    <meta name="robots" content="index, follow" />
+    <!-- App shell: public pages are rendered by the SSR site, so keep this shell out of search results -->
+    <meta name="robots" content="noindex, follow" />
 
     <!-- PWA / mobile chrome. Keep theme-color in sync with the manifest
          theme_color in vite.config.ts. -->
