@@ -112,6 +112,28 @@ function serializePoll(d, options, nsPrefix, now, chainLength = 0) {
   };
 }
 
+// ─── Feed ordering ────────────────────────────────────────────────────────────
+// ?sort=views ranks by the view counts kept in search_index (newest first on
+// ties) and pages with ?offset=, since a createdAt cursor can't page a view
+// ranking. Anything else keeps the default newest-first order and ?before=.
+const MAX_VIEWS_OFFSET = 500;
+function parseFeedSort(url) {
+  if (url.searchParams.get('sort') !== 'views') return { sort: 'recent', offset: 0 };
+  const offset = Math.max(0, Math.min(parseInt(url.searchParams.get('offset') || '0') || 0, MAX_VIEWS_OFFSET));
+  return { sort: 'views', offset };
+}
+
+// `where` may only name gun_nodes columns (soul, data); search_index has neither.
+// The id is the last soul segment, which is also search_index's key.
+function feedSelect(where, sort, limit) {
+  if (sort === 'views') {
+    return `SELECT soul, data, COALESCE(s.view_count, 0) AS views_rank FROM gun_nodes
+      LEFT JOIN search_index s ON s.id = SUBSTRING_INDEX(soul, '/', -1)
+      WHERE ${where} ORDER BY views_rank DESC, JSON_EXTRACT(data, '$.createdAt') DESC LIMIT ${limit}`;
+  }
+  return `SELECT soul, data FROM gun_nodes WHERE ${where} ORDER BY JSON_EXTRACT(data, '$.createdAt') DESC LIMIT ${limit}`;
+}
+
 function serializePost(d, nsPrefix) {
   const rawTags = d.tags;
   const tags = Array.isArray(rawTags)
@@ -911,17 +933,20 @@ server.on('request', async (req, res) => {
       res.end(JSON.stringify({ error: 'unknown dataVersion' })); return;
     }
     const communityIds = communityParam ? communityParam.split(',').map(s => sanitizeId(s.trim(), 128)).filter(Boolean).slice(0, 20) : [];
+    const { sort, offset } = parseFeedSort(url);
     try {
-      const cursorClause = before > 0 ? `AND JSON_EXTRACT(data, '$.createdAt') < ?` : '';
-      const cursorParams = before > 0 ? [before] : [];
+      const useCursor = sort === 'recent' && before > 0;
+      const cursorClause = useCursor ? `AND JSON_EXTRACT(data, '$.createdAt') < ?` : '';
+      const cursorParams = useCursor ? [before] : [];
+      const pageLimit = sort === 'views' ? `${limit + 1} OFFSET ${offset}` : limit + 1;
       let sql, params;
       if (communityIds.length > 0) {
         const likeClauses = communityIds.map(() => `soul LIKE ? ESCAPE '\\\\'`).join(' OR ');
         const likeParams = communityIds.map(id => `${nsPrefix}/communities/${id.replace(/[%_\\\\]/g, '\\\\$&')}/posts/post-%`);
-        sql = `SELECT soul, data FROM gun_nodes WHERE (${likeClauses}) AND soul NOT REGEXP '/options|/comments|/inviteCodes' ${cursorClause} ORDER BY JSON_EXTRACT(data, '$.createdAt') DESC LIMIT ${limit + 1}`;
+        sql = feedSelect(`(${likeClauses}) AND soul NOT REGEXP '/options|/comments|/inviteCodes' ${cursorClause}`, sort, pageLimit);
         params = [...likeParams, ...cursorParams];
       } else {
-        sql = `SELECT soul, data FROM gun_nodes WHERE soul REGEXP '^${nsPrefix}/communities/[^/]+/posts/post-[^/]+$' ${cursorClause} ORDER BY JSON_EXTRACT(data, '$.createdAt') DESC LIMIT ${limit + 1}`;
+        sql = feedSelect(`soul REGEXP '^${nsPrefix}/communities/[^/]+/posts/post-[^/]+$' ${cursorClause}`, sort, pageLimit);
         params = [...cursorParams];
       }
       const rows = await queryMySQL(sql, params);
@@ -955,8 +980,9 @@ server.on('request', async (req, res) => {
           }
         } catch(e) { /* non-fatal — views optional */ }
       }
+      const page = sort === 'views' ? { sort, nextOffset: hasMore ? offset + limit : null } : {};
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=15, stale-while-revalidate=45' });
-      res.end(JSON.stringify({ posts, hasMore })); return;
+      res.end(JSON.stringify({ posts, hasMore, ...page })); return;
     } catch { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ posts: [], hasMore: false })); return; }
   }
 
@@ -992,22 +1018,26 @@ server.on('request', async (req, res) => {
       res.end(JSON.stringify({ error: 'unknown dataVersion' })); return;
     }
     const communityIds = communityParam ? communityParam.split(',').map(s => sanitizeId(s.trim(), 128)).filter(Boolean).slice(0, 20) : [];
-    const cursorClause = before > 0 ? `AND JSON_EXTRACT(data, '$.createdAt') < ?` : '';
-    const cursorParams = before > 0 ? [before] : [];
-    const innerLimit = limit + 1;
+    const { sort, offset } = parseFeedSort(url);
+    const useCursor = sort === 'recent' && before > 0;
+    const cursorClause = useCursor ? `AND JSON_EXTRACT(data, '$.createdAt') < ?` : '';
+    const cursorParams = useCursor ? [before] : [];
+    // Posts and polls are ranked separately and merged here, so a views page at
+    // `offset` needs the top offset+limit+1 of each before slicing.
+    const innerLimit = (sort === 'views' ? offset : 0) + limit + 1;
     try {
       let postSql, pollSql, postParams, pollParams;
       if (communityIds.length > 0) {
         const likeClauses = communityIds.map(() => `soul LIKE ? ESCAPE '\\\\'`).join(' OR ');
         const postLikeParams = communityIds.map(id => `${nsPrefix}/communities/${id.replace(/[%_\\\\]/g, '\\\\$&')}/posts/post-%`);
         const pollLikeParams = communityIds.map(id => `${nsPrefix}/communities/${id.replace(/[%_\\\\]/g, '\\\\$&')}/polls/poll-%`);
-        postSql = `SELECT soul, data FROM gun_nodes WHERE (${likeClauses}) ${cursorClause} ORDER BY JSON_EXTRACT(data,'$.createdAt') DESC LIMIT ${innerLimit}`;
-        pollSql = `SELECT soul, data FROM gun_nodes WHERE (${likeClauses}) AND soul NOT REGEXP '/options|/inviteCodes' ${cursorClause} ORDER BY JSON_EXTRACT(data,'$.createdAt') DESC LIMIT ${innerLimit}`;
+        postSql = feedSelect(`(${likeClauses}) ${cursorClause}`, sort, innerLimit);
+        pollSql = feedSelect(`(${likeClauses}) AND soul NOT REGEXP '/options|/inviteCodes' ${cursorClause}`, sort, innerLimit);
         postParams = [...postLikeParams, ...cursorParams];
         pollParams = [...pollLikeParams, ...cursorParams];
       } else {
-        postSql = `SELECT soul, data FROM gun_nodes WHERE soul REGEXP '^${nsPrefix}/communities/[^/]+/posts/post-[^/]+$' ${cursorClause} ORDER BY JSON_EXTRACT(data,'$.createdAt') DESC LIMIT ${innerLimit}`;
-        pollSql = `SELECT soul, data FROM gun_nodes WHERE soul REGEXP '^${nsPrefix}/communities/[^/]+/polls/poll-[^/]+$' AND soul NOT REGEXP '/options|/inviteCodes' ${cursorClause} ORDER BY JSON_EXTRACT(data,'$.createdAt') DESC LIMIT ${innerLimit}`;
+        postSql = feedSelect(`soul REGEXP '^${nsPrefix}/communities/[^/]+/posts/post-[^/]+$' ${cursorClause}`, sort, innerLimit);
+        pollSql = feedSelect(`soul REGEXP '^${nsPrefix}/communities/[^/]+/polls/poll-[^/]+$' AND soul NOT REGEXP '/options|/inviteCodes' ${cursorClause}`, sort, innerLimit);
         postParams = [...cursorParams]; pollParams = [...cursorParams];
       }
       const [postRows, pollRows] = await Promise.all([queryMySQL(postSql, postParams), queryMySQL(pollSql, pollParams)]);
@@ -1032,12 +1062,14 @@ server.on('request', async (req, res) => {
       }
       const items = [];
       const seen = new Set();
+      const viewsRank = new Map();
       const now = Date.now();
       for (const row of postRows || []) {
         try {
           const d = JSON.parse(row.data);
           if (!d?.id || !isSaneFeedText(d.title) || !isSaneFeedId(d.communityId) || seen.has(d.id)) continue;
           seen.add(d.id);
+          viewsRank.set(d.id, Number(row.views_rank) || 0);
           items.push({ type: 'post', createdAt: d.createdAt || 0, data: serializePost(d, nsPrefix) });
         } catch {}
       }
@@ -1046,13 +1078,19 @@ server.on('request', async (req, res) => {
           const d = JSON.parse(row.data);
           if (!d?.id || !isSaneFeedText(d.question) || !isSaneFeedId(d.communityId) || seen.has(d.id) || d.isPrivate) continue;
           seen.add(d.id);
+          viewsRank.set(d.id, Number(row.views_rank) || 0);
           const options = optionsByPoll.get(d.id) || [];
           items.push({ type: 'poll', createdAt: d.createdAt || 0, data: serializePoll(d, options, nsPrefix, now) });
         } catch {}
       }
-      items.sort((a, b) => b.createdAt - a.createdAt);
-      const hasMore = items.length > limit;
-      const pageItems = items.slice(0, limit);
+      if (sort === 'views') {
+        items.sort((a, b) => (viewsRank.get(b.data.id) - viewsRank.get(a.data.id)) || (b.createdAt - a.createdAt));
+      } else {
+        items.sort((a, b) => b.createdAt - a.createdAt);
+      }
+      const start = sort === 'views' ? offset : 0;
+      const hasMore = items.length > start + limit;
+      const pageItems = items.slice(start, start + limit);
       // Enrich with view_count + unique_viewers from search_index
       if (pageItems.length > 0) {
         try {
@@ -1074,8 +1112,9 @@ server.on('request', async (req, res) => {
           }
         } catch(e) { /* non-fatal */ }
       }
+      const page = sort === 'views' ? { sort, nextOffset: hasMore ? offset + limit : null } : {};
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=10, stale-while-revalidate=30' });
-      res.end(JSON.stringify({ items: pageItems, hasMore })); return;
+      res.end(JSON.stringify({ items: pageItems, hasMore, ...page })); return;
     } catch { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ items: [], hasMore: false })); return; }
   }
 
