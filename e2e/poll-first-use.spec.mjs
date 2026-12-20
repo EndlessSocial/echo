@@ -309,7 +309,10 @@ test('post content from the network renders as text, never as HTML', async ({ co
   });
   await navigate(page, '/post/post-xss-probe');
   const body = page.locator('.post-content').first();
-  await expect(body).toContainText('<img src=x');
+  // Tag-like text is stripped for display (plainText, since cec5751) and the rest
+  // is escaped before linkifying, so the probe neither renders nor shows as markup.
+  await expect(body).toContainText('see https://example.com');
+  await expect(body).not.toContainText('<img');
   await expect(body.locator('a[href="https://example.com"]')).toHaveCount(1);
   await expect(body.locator('img')).toHaveCount(0);
   expect(await page.evaluate(() => !!window.__xssFired)).toBe(false);
