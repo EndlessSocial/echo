@@ -2044,5 +2044,22 @@
   "You hold the key. Your account is a key pair created on your own device, and everything you post or vote is signed with it. Content is saved on your device first, then copied to relays and other people's devices. No single company holds the only copy.": "You hold the key. Your account is a key pair created on your own device, and everything you post or vote is signed with it. Content is saved on your device first, then copied to relays and other people's devices. No single company holds the only copy.",
   "Your device": "Your device",
   "Your feed": "Your feed",
-  "Votes": "Votes"
+  "Votes": "Votes",
+  "Tied at the top:": "Tied at the top:",
+  "leads by": "leads by",
+  "votes": "votes",
+  "Biggest swing since you started watching:": "Biggest swing since you started watching:",
+  "new votes arrived in the last hour": "new votes arrived in the last hour",
+  "LIVE": "LIVE",
+  "viewers": "viewers",
+  "votes/hr avg": "votes/hr avg",
+  "Closes in": "Closes in",
+  "Closed": "Closed",
+  "Lead margin": "Lead margin",
+  "Trend appears once this device sees the tally change.": "Trend appears once this device sees the tally change.",
+  "Vote arrivals": "Vote arrivals",
+  "in the last hour": "in the last hour",
+  "Votes arriving over time": "Votes arriving over time",
+  "No new votes observed yet.": "No new votes observed yet.",
+  "Share split": "Share split"
 }
