@@ -166,10 +166,11 @@ export const usePostStore = defineStore('post', () => {
   function setCommentCount(postId: string, count: number): void {
     knownCommentCounts.set(postId, count);
     const existing = postsMap.value.get(postId);
-    if (existing) {
+    if (existing && existing.commentCount !== count) {
       postsMap.value.set(postId, { ...existing, commentCount: count });
-      // Comment count doesn't affect sort order — no triggerRef needed here.
-      // The card will update because currentPost is a separate ref.
+      // postsMap is a shallowRef: without this, feed cards never re-render with
+      // the relay-derived count (it stayed at the stale Gun-node value, usually 0).
+      triggerRef(postsMap);
     }
     if (currentPost.value?.id === postId) {
       currentPost.value = { ...currentPost.value, commentCount: count };

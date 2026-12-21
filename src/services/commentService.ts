@@ -110,6 +110,12 @@ function commentSoul(commentId: string): string {
   return `${GUN_NAMESPACE}/comments/${commentId}`;
 }
 
+/** Soul of the post's (or poll's) index entry for this comment. */
+function commentIndexEntrySoul(comment: Pick<Comment, 'id' | 'postId'>): string {
+  const root = isPollTarget(comment.postId) ? 'polls' : 'posts';
+  return `${GUN_NAMESPACE}/${root}/${comment.postId}/comments/${comment.id}`;
+}
+
 // ── Signing ───────────────────────────────────────────────────────────────────
 
 type SignablePayload = Pick<Comment, 'content' | 'postId' | 'communityId' | 'createdAt'>;
@@ -401,10 +407,18 @@ async function publishComment(comment: Comment): Promise<SyncStatus> {
     ),
   ]);
 
-  if (!nodeAck.ok && !indexAck.ok) return 'pending';
-
-  const confirmed = await verifySoulOnRelay(commentSoul(comment.id), 6_000);
-  if (confirmed === true) return 'confirmed';
+  // Ask the relay even when both acks timed out: Gun acks are unreliable (a busy
+  // turn queue drops them) while the write itself often still lands. Returning
+  // 'pending' here without checking is what left comments on "sending…" forever.
+  // Confirmed means BOTH the content node and the post's index entry are stored —
+  // a node without its index entry is invisible to everyone else, so it must
+  // keep being republished.
+  const [nodeStored, indexStored] = await Promise.all([
+    verifySoulOnRelay(commentSoul(comment.id), 6_000),
+    verifySoulOnRelay(commentIndexEntrySoul(comment), 6_000),
+  ]);
+  if (nodeStored === true && indexStored === true) return 'confirmed';
+  if (!nodeAck.ok && !indexAck.ok && nodeStored !== true) return 'pending';
   // `false` (relay says no) and `null` (no reachable /db/soul endpoint) both mean
   // "keep trying" — but a peer-acked write is further along than an unsent one.
   return 'published';

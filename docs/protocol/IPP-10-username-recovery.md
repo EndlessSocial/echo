@@ -1,6 +1,6 @@
 # IPP-10: Username Recovery and Key Succession
 
-**Status:** Draft (spec only — nothing here is implemented)
+**Status:** Draft — implemented in the client (`src/services/nameRecoveryService.ts`, `src/utils/usernameEvents.ts`, `NameRecoveryCard.vue`, `RecoverNameForm.vue`) and the relay witness (`username-events`, deployed on the VPS but not yet in this repo)
 **Version:** 0
 **Extends:** [[IPP-01-identity]] §3 (backup/restore), §6 (verified usernames); [[IPP-08-anti-abuse]]; [[IPP-07-multi-relay-quorum]]
 

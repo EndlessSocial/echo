@@ -19,6 +19,9 @@ vi.mock('../src/services/storageService', () => ({
 
 import { KeyService } from '../src/services/keyService';
 
+// Count identity writes only; the at-rest wrap key is stored separately.
+const identityWrites = () => setMetadata.mock.calls.filter(([k]) => k === 'nostr-keypair').length;
+
 describe('KeyService first-run identity', () => {
   beforeEach(() => {
     meta.clear();
@@ -34,7 +37,7 @@ describe('KeyService first-run identity', () => {
     ]);
 
     expect(new Set(keys).size).toBe(1);
-    expect(setMetadata).toHaveBeenCalledTimes(1);
+    expect(identityWrites()).toBe(1);
     expect(meta.get('nostr-keypair').publicKey).toBe(keys[0]);
   });
 
@@ -46,6 +49,24 @@ describe('KeyService first-run identity', () => {
     const first = await KeyService.getPublicKeyHex();
     KeyService.clearCache();
     expect(await KeyService.getPublicKeyHex()).toBe(first);
-    expect(setMetadata).toHaveBeenCalledTimes(1);
+    expect(identityWrites()).toBe(1);
+  });
+
+  it('stores the private key wrapped, never as plaintext hex, and unwraps it on reload', async () => {
+    const pair = await KeyService.getKeyPair();
+    const stored = meta.get('nostr-keypair');
+    expect(stored.privateKey).toBeUndefined();
+    expect(JSON.stringify(stored)).not.toContain(pair.privateKey);
+    KeyService.clearCache();
+    expect((await KeyService.getKeyPair()).privateKey).toBe(pair.privateKey);
+  });
+
+  it('migrates a legacy plaintext pair to wrapped storage', async () => {
+    const privateKey = '03'.padStart(64, '0');
+    const publicKey = KeyService.getPublicKey(privateKey);
+    meta.set('nostr-keypair', { privateKey, publicKey, createdAt: 1 });
+    expect((await KeyService.getKeyPair()).publicKey).toBe(publicKey);
+    expect(meta.get('nostr-keypair').privateKey).toBeUndefined();
+    expect(meta.get('nostr-keypair').wrapped).toBeTruthy();
   });
 });

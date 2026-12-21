@@ -772,7 +772,27 @@ export class PostService {
     return null;
   }
 
+  /** Fields covered by the author's content signature (or identity). Only the
+   *  author may rewrite these; anyone may bump derived counters. */
+  private static readonly AUTHOR_ONLY_FIELDS = new Set([
+    'title', 'content', 'authorId', 'authorName', 'authorPubkey', 'contentSignature',
+    'createdAt', 'canonVersion', 'imageIPFS', 'imageThumbnail', 'isEncrypted', 'encryptedContent', 'authTag', 'powNonce',
+  ]);
+
+  /** Throws unless the local device key authored this post. */
+  private static async assertAuthor(postId: string): Promise<void> {
+    const post = postMemoryCache.get(postId) || await PostService.getPost(postId);
+    if (!post) throw new Error('Post not found');
+    const { publicKey } = await KeyService.getKeyPair();
+    if (!post.authorPubkey || post.authorPubkey !== publicKey) {
+      throw new Error('Only the author can modify or delete this post');
+    }
+  }
+
   static async updatePost(postId: string, updates: Partial<Post>): Promise<void> {
+    if (Object.keys(updates).some(k => PostService.AUTHOR_ONLY_FIELDS.has(k))) {
+      await PostService.assertAuthor(postId);
+    }
     const gun = GunService.getGun();
     const cleanUpdates: any = {};
     Object.keys(updates).forEach(key => {
@@ -806,6 +826,7 @@ export class PostService {
   }
 
   static async deletePost(postId: string, communityId: string): Promise<void> {
+    await PostService.assertAuthor(postId);
     const gun = GunService.getGun();
     await new Promise<void>((resolve, reject) => {
       gun.get('posts').get(postId).put(null, (ack: any) => {

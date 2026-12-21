@@ -104,6 +104,6 @@ used. See the app-origin trust boundary discussion in the overview/threat text.
 
 - [ ] Anti-abuse controls are presented as mitigations, never as one-human-one-vote guarantees.
 - [ ] Non-exempt sealed messages carry sufficient `_pow`; verifiers recompute and reject insufficient PoW.
-- [ ] Sealed messages are rejected on stale/future `_ts` or replayed `_nonce`.
+- [x] Sealed messages are rejected on stale/future `_ts` or replayed `_nonce` (`IntegrityService.verifySealedPayload`; seen nonces persist across reloads).
 - [ ] Relay `identityKey` precedence is pubkey → deviceId → oauth; relay fails closed on missing poll policy.
 - [ ] Verified-username claims (if supported) verify certificate signature and username↔pubkey binding over HTTPS issuers before persisting.

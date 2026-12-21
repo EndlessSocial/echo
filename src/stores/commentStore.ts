@@ -252,8 +252,12 @@ export const useCommentStore = defineStore('comment', () => {
 
   /** Follow a freshly-posted comment until the relay confirms it (or gives up). */
   async function trackSync(commentId: string): Promise<void> {
-    for (let attempt = 0; attempt < 12; attempt++) {
+    // Follow the background republish loop (every 90s, up to 12 attempts) for as
+    // long as it can run — stopping after ~95s left the label on "sending…" even
+    // after the mirror flipped to confirmed.
+    for (let attempt = 0; attempt < 120; attempt++) {
       await new Promise((resolve) => setTimeout(resolve, attempt < 3 ? 1_500 : 10_000));
+      if (!(commentId in syncStatus.value)) return; // thread cleared / navigated away
       const stored = await CommentService.getComment(commentId);
       if (!stored) return;
       const row = syncStatus.value[commentId];

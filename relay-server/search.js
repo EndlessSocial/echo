@@ -1,6 +1,7 @@
 // search.js — Full-text search indexing and categorisation
 import { db, queryMySQL } from './db.js';
 import { queueForCategorisation } from './auto-categorise.js';
+import { queueVideoAnalysis } from './video-ai.js';
 
 export async function indexContent(type, id, data) {
   if (!db) return;
@@ -47,6 +48,8 @@ export async function indexContent(type, id, data) {
          ON DUPLICATE KEY UPDATE flagged_at = VALUES(flagged_at)`,
         [id, `posts/${id}`, (title || '').slice(0, 200), Date.now()]
       ).catch(err => console.warn('[indexContent] mod_queue insert failed:', err.message));
+      // Background: Gemini labels + reviews it (no-op without keys; the video stays pending for a human then).
+      queueVideoAnalysis(id, { videoCID: data.videoCID, videoMimeType: data.videoMimeType, title, content });
     }
   } catch (err) {
     console.error('❌ Indexing error:', err.message);
@@ -78,7 +81,7 @@ export async function writeCategrisationResult(id, result) {
   try {
     fetch('http://127.0.0.1:8765/internal/categorise-write', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...(process.env.INTERNAL_SECRET ? { 'X-Internal-Secret': process.env.INTERNAL_SECRET } : {}), 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, category: result.category, tags: result.tags, sentiment: result.sentiment, nsfw: result.nsfw }),
     }).catch(err => console.warn('[auto-categorise] Gun relay write failed:', err.message));
   } catch (err) {

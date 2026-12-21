@@ -1,5 +1,6 @@
 import { displayedReaction } from '../shared-validation/engagement-tally.js';
 import { handleEngagement } from '../shared-validation/engagement-http.js';
+import { handleUsernameEvents } from '../shared-validation/username-events.js';
 // routes.js — All HTTP route handlers
 import {
   server, PORT, DOMAIN, FRONTEND_ORIGIN, clients, oauthStates, sessions, activeChatSessions,
@@ -9,7 +10,7 @@ import {
 } from './config.js';
 import { db, queryMySQL } from './db.js';
 import {
-  getHttpRateLimitContext, getSecureSession, setSecureSession, generateSecureToken,
+  getHttpRateLimitContext, getSecureSession, setSecureSession, createSession, generateSecureToken,
   setOauthStateCookie, clearOauthStateCookie, appendSetCookie, getCookie,
   postForm, getJson,
 } from './auth.js';
@@ -64,6 +65,19 @@ const TRENDING_CATEGORY_IDS = new Set(['politics','technology','science','financ
 import { NAMESPACE, resolveNamespace, namespaceOfSoul, belongsToNamespace } from '../shared-validation/namespace.js';
 import fs from 'fs';
 import { makeTurnCredentials, turnSubject, verifyTurnRequest } from './turn.js';
+import { parseNativeOAuthStart, issueNativeCode, redeemNativeCode } from './native-oauth.js';
+
+async function finishOAuth(req, res, oauthState, user) {
+  if (!oauthState?.native) {
+    await setSecureSession(res, req, user);
+    res.writeHead(302, { Location: `${FRONTEND_ORIGIN}/auth/callback` }); res.end();
+    return;
+  }
+  const { sessionId, jwt } = await createSession(req, user);
+  const code = issueNativeCode({ sessionId, jwt, user, challenge: oauthState.challenge });
+  res.writeHead(302, { Location: `${oauthState.nativeRedirect}?code=${encodeURIComponent(code)}`, 'Cache-Control': 'no-store' });
+  res.end();
+}
 
 
 // ─── Time-lock helper ──────────────────────────────────────────────────────────
@@ -523,6 +537,23 @@ server.on('request', async (req, res) => {
     return;
   }
 
+  // ── Native (Capacitor) OAuth: PKCE code → bearer session ──────────────────
+  // The app's WebView origin never receives the relay's cookies, so the callback
+  // redirects to the app scheme with a short-lived one-time code. Only the holder
+  // of the PKCE verifier (generated in the app) can exchange it, so an app that
+  // hijacks the custom scheme gets nothing usable.
+  if (req.method === 'POST' && url.pathname === '/auth/native/exchange') {
+    parseBodyWithLimit(req, res, 2048).then(async (data) => {
+      if (!data) return;
+      const entry = redeemNativeCode(data.code, data.verifier);
+      if (!entry) {
+        res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'invalid_grant' })); return;
+      }
+      res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+      res.end(JSON.stringify({ token: `${entry.sessionId}.${entry.jwt}`, user: entry.user }));
+    }); return;
+  }
+
   // ── Google OAuth ───────────────────────────────────────────────────────────
   if (req.method === 'GET' && url.pathname === '/auth/google/start') {
     const clientId = process.env.GOOGLE_CLIENT_ID;
@@ -530,7 +561,9 @@ server.on('request', async (req, res) => {
     if (!clientId) { res.writeHead(500); res.end('Google OAuth not configured'); return; }
     const state = generateSecureToken(16);
     const stateNonce = generateSecureToken(16);
-    oauthStates.set(state, { provider: 'google', createdAt: Date.now(), nonce: stateNonce });
+    const native = parseNativeOAuthStart(url);
+    if (native === false) { res.writeHead(400); res.end('Invalid native OAuth request'); return; }
+    oauthStates.set(state, { provider: 'google', createdAt: Date.now(), nonce: stateNonce, ...(native || {}) });
     setOauthStateCookie(res, stateNonce);
     const authUrl = new URL('https://accounts.google.com/o/oauth2/v2/auth');
     authUrl.searchParams.set('client_id', clientId);
@@ -560,8 +593,7 @@ server.on('request', async (req, res) => {
           .then(async (profile) => {
             if (!profile || !profile.sub) throw new Error('No userinfo from Google');
             const user = { provider: 'google', sub: profile.sub, email: profile.email, name: profile.name || profile.email, picture: profile.picture || null };
-            await setSecureSession(res, req, user);
-            res.writeHead(302, { Location: `${FRONTEND_ORIGIN}/auth/callback` }); res.end();
+            await finishOAuth(req, res, oauthState, user);
           });
       }).catch(err => { console.error('Google OAuth error:', err); res.writeHead(500); res.end('Google OAuth failed'); });
     return;
@@ -574,7 +606,9 @@ server.on('request', async (req, res) => {
     if (!clientId) { res.writeHead(500); res.end('Microsoft OAuth not configured'); return; }
     const state = generateSecureToken(16);
     const stateNonce = generateSecureToken(16);
-    oauthStates.set(state, { provider: 'microsoft', createdAt: Date.now(), nonce: stateNonce });
+    const native = parseNativeOAuthStart(url);
+    if (native === false) { res.writeHead(400); res.end('Invalid native OAuth request'); return; }
+    oauthStates.set(state, { provider: 'microsoft', createdAt: Date.now(), nonce: stateNonce, ...(native || {}) });
     setOauthStateCookie(res, stateNonce);
     const authUrl = new URL(`https://login.microsoftonline.com/${tenant}/oauth2/v2.0/authorize`);
     authUrl.searchParams.set('client_id', clientId);
@@ -605,8 +639,7 @@ server.on('request', async (req, res) => {
           .then(async (profile) => {
             if (!profile || !profile.sub) throw new Error('No userinfo from Microsoft');
             const user = { provider: 'microsoft', sub: profile.sub, email: profile.email || profile.preferred_username, name: profile.name || profile.preferred_username || profile.email };
-            await setSecureSession(res, req, user);
-            res.writeHead(302, { Location: `${FRONTEND_ORIGIN}/auth/callback` }); res.end();
+            await finishOAuth(req, res, oauthState, user);
           });
       }).catch(err => { console.error('Microsoft OAuth error:', err); res.writeHead(500); res.end('Microsoft OAuth failed'); });
     return;
@@ -892,6 +925,7 @@ server.on('request', async (req, res) => {
       const s3Res = await fetchFn(`https://${host}/${FILEBASE_BUCKET}/${objectKey}`, { method: 'PUT', headers: { 'Content-Type': fileMime, 'Content-Length': String(fileBuffer.length), 'x-amz-date': amzDate, 'x-amz-content-sha256': contentHash, 'Authorization': authHeader }, body: fileBuffer, duplex: 'half' });
       if (!s3Res.ok) { const errText = await s3Res.text().catch(() => ''); console.error('[upload-video] Filebase PUT failed', s3Res.status, errText); res.writeHead(502, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: `Filebase error ${s3Res.status}` })); return; }
       const cid = s3Res.headers.get('x-amz-meta-cid') || null;
+      if (uploadType !== 'thumbnail' && cid) import('./video-ai.js').then(m => m.stashUpload(cid, fileBuffer, fileMime)).catch(() => {});
       res.writeHead(200, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: true, cid, size: fileBuffer.length, mimeType: fileMime, objectKey }));
     } catch (err) { console.error('[upload-video] fetch error:', err); res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, error: 'Upload failed' })); }
@@ -1077,6 +1111,14 @@ server.on('request', async (req, res) => {
       res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=10, stale-while-revalidate=30' });
       res.end(JSON.stringify({ items: pageItems, hasMore })); return;
     } catch { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ items: [], hasMore: false })); return; }
+  }
+
+  // ── Username events (IPP-10): signed claims, recovery keys, key succession ──
+  if (url.pathname === '/api/username-events' || url.pathname.startsWith('/api/username-events/')) {
+    if (req.method !== 'GET' && req.method !== 'POST') { res.writeHead(405, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'METHOD_NOT_ALLOWED' })); return; }
+    const unameCheck = rateLimiter.checkHttp(`uname-ev:${req.method}:${clientIp}`, req.method === 'POST' ? 20 : 120);
+    if (!unameCheck.allowed) { res.writeHead(429, { 'Content-Type': 'application/json', 'Retry-After': '60' }); res.end(JSON.stringify({ error: 'RATE_LIMITED' })); return; }
+    await handleUsernameEvents(req, res, url, { db }); return;
   }
 
   // ── POST /api/content-vote ─────────────────────────────────────────────────
@@ -1780,14 +1822,34 @@ server.on('request', async (req, res) => {
         const params = [];
         if (safeStatus) { where += ' AND mod_status = ?'; params.push(safeStatus); }
         const [[items], [[{ total }]]] = await Promise.all([
-          db.execute(`SELECT id, type, title, content, author, community, category, tags, nsfw, mod_status, video_cid, thumb_cid, mime_type, created_at FROM search_index ${where} ORDER BY created_at DESC LIMIT ${limit} OFFSET ${offset}`, params),
+          db.execute(`SELECT id, type, title, content, author, community, category, tags, nsfw, mod_status, video_cid, thumb_cid, mime_type, ai_status, ai_reason, ai_model, ai_at, created_at FROM search_index ${where} ORDER BY created_at DESC LIMIT ${limit} OFFSET ${offset}`, params),
           db.execute(`SELECT COUNT(*) as total FROM search_index ${where}`, params),
         ]);
         const [statusCounts] = await db.execute(`SELECT mod_status, COUNT(*) as c FROM search_index WHERE video_cid IS NOT NULL GROUP BY mod_status`);
         const counts = { pending: 0, approved: 0, removed: 0 };
         for (const r of statusCounts) counts[r.mod_status] = r.c;
-        const mapped = items.map(r => ({ ...r, videoCid: r.video_cid, thumbnailCid: r.thumb_cid, mimeType: r.mime_type, modStatus: r.mod_status, creatorId: r.author }));
+        const mapped = items.map(r => ({ ...r, videoCid: r.video_cid, thumbnailCid: r.thumb_cid, mimeType: r.mime_type, modStatus: r.mod_status, creatorId: r.author, aiStatus: r.ai_status, aiReason: r.ai_reason, aiModel: r.ai_model, aiAt: r.ai_at }));
         res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ items: mapped, total, counts }));
+      } catch (err) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: err.message })); }
+      return;
+    }
+
+    if (req.method === 'GET' && url.pathname === '/admin/mod/video-ai') {
+      try {
+        const m = await import('./video-ai.js');
+        const [rows] = await db.execute(`SELECT ai_status, COUNT(*) AS c FROM search_index WHERE video_cid IS NOT NULL GROUP BY ai_status`);
+        const byStatus = {}; for (const r of rows) byStatus[r.ai_status || 'unreviewed'] = Number(r.c);
+        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ...m.videoAiStats(), byStatus }));
+      } catch (err) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: err.message })); }
+      return;
+    }
+
+    if (req.method === 'POST' && url.pathname === '/admin/mod/video-ai/requeue') {
+      try {
+        const body = JSON.parse((await parseBodyWithLimit(req, 4096)) || '{}');
+        const m = await import('./video-ai.js');
+        const queued = await m.requeueVideos(body.itemId || null);
+        res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true, queued }));
       } catch (err) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: err.message })); }
       return;
     }

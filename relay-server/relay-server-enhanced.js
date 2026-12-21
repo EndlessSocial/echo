@@ -18,6 +18,7 @@ import './websocket.js';
 
 // ─── MySQL ────────────────────────────────────────────────────────────────────
 await initMySQL();
+import('./video-ai.js').then(m => m.startVideoAiSweeper()).catch(err => console.warn('[video-ai] not started:', err.message));
 setInterval(() => pruneEngagementHistory(db).catch(() => {}), 60_000).unref();
 
 // ─── OAuth state expiry ────────────────────────────────────────────────────────

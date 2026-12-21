@@ -353,24 +353,30 @@ class DiscoveryService {
     }
   }
 
+  private static readonly PUT_ACK_TIMEOUT_MS = 5000;
+
   private static async putAnnouncement(key: string, announcement: DiscoveryAnnouncement): Promise<void> {
     const gunAnnouncement: Record<string, unknown> = {
       ...announcement,
       // Gun graph writes reject arrays; store deterministic index map instead.
       capabilities: this.capabilitiesToGunMap(announcement.capabilities),
     };
+    // Gun never acks when no peer is connected (exactly the blackout case), so
+    // bound the wait: the write is already in the local graph and syncs later.
     await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, DiscoveryService.PUT_ACK_TIMEOUT_MS);
+      const done = (fn: () => void) => { clearTimeout(timer); fn(); };
       try {
         GunService.getGun()
           .get(DISCOVERY_ROOT)
           .get(DISCOVERY_PATH)
           .get(key)
           .put(gunAnnouncement, (ack: { err?: string }) => {
-            if (ack?.err) reject(new Error(ack.err));
-            else resolve();
+            if (ack?.err) done(() => reject(new Error(ack.err)));
+            else done(resolve);
           });
       } catch (error) {
-        reject(error);
+        done(() => reject(error));
       }
     });
   }
@@ -385,7 +391,11 @@ class DiscoveryService {
       // Gun graph writes reject arrays; store deterministic index map instead.
       capabilities: this.capabilitiesToGunMap(announcement.capabilities),
     };
+    // Gun never acks when no peer is connected (exactly the blackout case), so
+    // bound the wait: the write is already in the local graph and syncs later.
     await new Promise<void>((resolve, reject) => {
+      const timer = setTimeout(resolve, DiscoveryService.PUT_ACK_TIMEOUT_MS);
+      const done = (fn: () => void) => { clearTimeout(timer); fn(); };
       try {
         GunService.getGun()
           .get(DISCOVERY_ROOT)
@@ -393,11 +403,11 @@ class DiscoveryService {
           .get(soul)
           .get(key)
           .put(gunAnnouncement, (ack: { err?: string }) => {
-            if (ack?.err) reject(new Error(ack.err));
-            else resolve();
+            if (ack?.err) done(() => reject(new Error(ack.err)));
+            else done(resolve);
           });
       } catch (error) {
-        reject(error);
+        done(() => reject(error));
       }
     });
   }

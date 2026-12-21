@@ -18,7 +18,7 @@
  */
 import { PostService } from '../services/postService';
 import { verifyCommentSignature } from '../services/commentService';
-import { verifyPollSignature } from './pollSignature';
+import { verifyPollSignature, pollBindingPayload } from './pollSignature';
 import { CommunityService } from '../services/communityService';
 
 const HEX_KEY = /^[0-9a-f]{64}$/i;
@@ -48,10 +48,12 @@ export function isForgedPost(post: Signed & { title?: string; content?: string; 
     () => PostService.verifyPostSignature(post as any) === 'unverified');
 }
 
-export function isForgedPoll(poll: Signed & { question?: string; communityId?: string; isEncrypted?: boolean; voteTrustPolicy?: unknown } | null | undefined): boolean {
+export function isForgedPoll(poll: Signed & { question?: string; communityId?: string; isEncrypted?: boolean; voteTrustPolicy?: unknown; bindingSignature?: string } | null | undefined): boolean {
   if (!poll?.contentSignature || poll.isEncrypted) return false;
   if (keyNotAuthors(poll)) return true;
-  return memo(`poll\u0000${poll.id}\u0000${poll.contentSignature}\u0000${poll.authorPubkey}\u0000${poll.communityId}\u0000${poll.createdAt}\u0000${poll.question}\u0000${JSON.stringify(poll.voteTrustPolicy ?? null)}`,
+  // With a v2 binding signature the options and rules are signed too, so the key covers them.
+  const bound = poll.bindingSignature ? `\u0000${poll.bindingSignature}\u0000${pollBindingPayload(poll as any)}` : '';
+  return memo(`poll\u0000${poll.id}\u0000${poll.contentSignature}\u0000${poll.authorPubkey}\u0000${poll.communityId}\u0000${poll.createdAt}\u0000${poll.question}\u0000${JSON.stringify(poll.voteTrustPolicy ?? null)}${bound}`,
     () => verifyPollSignature(poll as any) === 'invalid');
 }
 

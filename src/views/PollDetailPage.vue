@@ -209,7 +209,6 @@
               <span class="opt-mark" :class="{ 'opt-mark--box': poll.allowMultipleChoices }">
                 <span class="opt-mark__dot"></span>
               </span>
-              <span class="opt-accent"></span>
               <span class="opt-body">
                 <span class="opt-title">{{ plainText(option.text) }}</span>
                 <span v-if="poll.showResultsBeforeVoting" class="opt-bar"><span class="opt-bar__fill" :style="{ width: `${getOptionPercent(option)}%` }"></span></span>
@@ -1086,7 +1085,6 @@ watch(
 .opt-mark__dot { width: 10px; height: 10px; border-radius: inherit; background: var(--ion-color-primary); transform: scale(0); transition: transform .15s; }
 .opt-card--on .opt-mark { border-color: var(--ion-color-primary); }
 .opt-card--on .opt-mark__dot { transform: scale(1); }
-.opt-accent { flex: none; width: 4px; align-self: stretch; min-height: 34px; border-radius: 2px; background: var(--opt-accent); }
 .opt-body { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 8px; }
 .opt-title { font-size: 1.02rem; font-weight: 650; line-height: 1.3; overflow-wrap: anywhere; }
 .opt-bar { height: 4px; border-radius: 2px; background: rgba(255,255,255,0.07); overflow: hidden; }

@@ -48,6 +48,8 @@ another architectural question left open.
   introduction needs a connection to already exist; everything else reintroduces a third
   party. QR needs a compact bundle (~100 B, not the raw 2–6 KB SDP) to be real.
 
+- [Current wiring inventory](research/03-current-wiring.md): inventory complete. Top overlaps: (1) two relay-discovery systems (WS `server-list` gossip vs Gun `DiscoveryService`) feeding three endpoint address books, with Gun-sourced relays filtered out of normal failover (`source==='peer'` gate) and used only by blackout rung 4; (2) peers are addressed in two id namespaces (per-load WS `peerId` vs stable pubkey) and reputation is keyed three different ways (relay.id / ws URL / peerId); (3) the invite link carries only `/join/<type>/<id>#key`, touches no transport, and its key path (`joinPrivateCommunity`) has no caller.
+
 ## Not yet specified
 
 - **Sybil and abuse under relay-less discovery.** The existing Gun rendezvous already notes

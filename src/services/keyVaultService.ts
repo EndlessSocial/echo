@@ -50,17 +50,42 @@ export class KeyVaultService {
 
   /** Import keys from a JSON string (from backup). Merges with existing keys. */
   static async importKeys(json: string): Promise<number> {
-    const keys: StoredEncryptionKey[] = JSON.parse(json);
-    if (!Array.isArray(keys)) throw new Error('Invalid key backup format');
+    let parsed: unknown;
+    try { parsed = JSON.parse(json); } catch { throw new Error('Invalid key backup format'); }
+    if (!Array.isArray(parsed)) throw new Error('Invalid key backup format');
     const db = await StorageService.getDB();
     let imported = 0;
-    for (const key of keys) {
-      if (key.id && key.key && key.type) {
-        await db.put(this.STORE_NAME, key);
-        imported++;
-      }
+    for (const raw of parsed) {
+      const key = KeyVaultService.sanitizeEntry(raw);
+      if (!key) continue;
+      await db.put(this.STORE_NAME, key);
+      imported++;
     }
     return imported;
+  }
+
+  /** Accept only well-formed entries: a raw AES-256 key (32 bytes of base64),
+   *  a bounded id, a known type/method. Unknown fields are dropped. */
+  static sanitizeEntry(raw: unknown): StoredEncryptionKey | null {
+    if (!raw || typeof raw !== 'object') return null;
+    const r = raw as Record<string, unknown>;
+    const types = ['community', 'chatroom', 'server'] as const;
+    const methods = ['invite', 'password'] as const;
+    if (typeof r.id !== 'string' || !/^\S{1,200}$/.test(r.id)) return null;
+    if (!types.includes(r.type as any)) return null;
+    if (typeof r.key !== 'string' || !/^[A-Za-z0-9+/_-]{42,44}={0,2}$/.test(r.key)) return null;
+    try {
+      const bin = atob(r.key.replace(/-/g, '+').replace(/_/g, '/'));
+      if (bin.length !== 32) return null;
+    } catch { return null; }
+    return {
+      id: r.id,
+      type: r.type as StoredEncryptionKey['type'],
+      key: r.key,
+      method: methods.includes(r.method as any) ? r.method as StoredEncryptionKey['method'] : 'invite',
+      label: typeof r.label === 'string' ? r.label.slice(0, 200) : '',
+      joinedAt: typeof r.joinedAt === 'number' && Number.isFinite(r.joinedAt) ? r.joinedAt : Date.now(),
+    };
   }
 
   /** Clear all stored encryption keys */

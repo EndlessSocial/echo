@@ -43,6 +43,7 @@ export function createContentFirewall(opts) {
     limits = DEFAULT_LIMITS,
     now = () => Date.now(),
     log = (msg) => console.warn(msg),
+    nearby = null, // optional createNearbyFirewall() — location records under <ns>/nearby
   } = opts;
 
   const known = new Set();
@@ -128,10 +129,11 @@ export function createContentFirewall(opts) {
       let err = null;
       for (const soul of Object.keys(put)) {
         err = await checkNode(soul, put[soul], ip);
+        if (!err && nearby) err = await nearby.checkNode(soul, put[soul], ip);
         if (err) break;
       }
       if (!err) { kept.push(msg); continue; }
-      const firstSoul = Object.keys(put).find(s => classifySoul(s)) || '?';
+      const firstSoul = Object.keys(put).find(s => classifySoul(s) || /(^|\/)nearby(\/|$)/.test(s)) || '?';
       log(`[content-firewall] ${mode === 'enforce' ? 'rejected' : 'would reject'} ${firstSoul} from ${ip}: ${err}`);
       if (mode === 'enforce') rejected.push({ id: msg['#'], err });
       else kept.push(msg);

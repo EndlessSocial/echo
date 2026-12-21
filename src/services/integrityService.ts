@@ -66,6 +66,35 @@ async function solveHashcash(contentHash: string, difficulty: number): Promise<s
 
 export class IntegrityService {
   private static readonly seenNonces = new Map<string, number>();
+  private static noncesLoaded = false;
+  private static persistTimer: ReturnType<typeof setTimeout> | null = null;
+  private static readonly NONCE_STORAGE_KEY = 'interpoll_seen_nonces_v1';
+
+  /** Restore nonces seen before a reload, so a fresh-enough capture can't be
+   *  replayed into a reloaded tab. Entries past any freshness window are pruned. */
+  private static loadNonces(): void {
+    if (this.noncesLoaded) return;
+    this.noncesLoaded = true;
+    try {
+      const raw = globalThis.localStorage?.getItem(this.NONCE_STORAGE_KEY);
+      if (!raw) return;
+      const entries = JSON.parse(raw) as [string, number][];
+      const cutoff = Date.now() - 10 * 60_000;
+      for (const [n, t] of entries) {
+        if (typeof n === 'string' && typeof t === 'number' && t >= cutoff) this.seenNonces.set(n, t);
+      }
+    } catch { /* corrupt or unavailable storage: start empty */ }
+  }
+
+  private static schedulePersist(): void {
+    if (this.persistTimer || !globalThis.localStorage) return;
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = null;
+      try {
+        globalThis.localStorage.setItem(this.NONCE_STORAGE_KEY, JSON.stringify([...this.seenNonces]));
+      } catch { /* quota: in-memory cache still applies */ }
+    }, 1000);
+  }
   /**
    * Seal a message payload with integrity fields.
    * Pipeline: sign → hash → PoW → freshness
@@ -188,7 +217,8 @@ export class IntegrityService {
   }
 
   private static acceptNonce(nonce: string, ts: number, maxAgeMs: number): boolean {
-    this.pruneNonceCache(ts - maxAgeMs);
+    this.loadNonces();
+    this.pruneNonceCache(Date.now() - maxAgeMs);
     if (this.seenNonces.has(nonce)) {
       return false;
     }
@@ -200,6 +230,7 @@ export class IntegrityService {
         this.seenNonces.delete(oldestKey);
       }
     }
+    this.schedulePersist();
     return true;
   }
 

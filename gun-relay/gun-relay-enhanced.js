@@ -49,6 +49,7 @@ function consumePresenceProof(sig) {
   return true;
 }
 import { createContentFirewall, installContentFirewall } from '../content-firewall.js';
+import { createNearbyFirewall } from '../nearby-firewall.js';
 import fs from 'fs';
 
 // deriveNostrEventId lives in the relay-server, not this package.
@@ -126,7 +127,7 @@ async function writeCategrisationResultLocal(id, result) {
     }
     await fetch(`http://127.0.0.1:${PORT}/internal/categorise-write`, {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: { ...(process.env.INTERNAL_SECRET ? { 'X-Internal-Secret': process.env.INTERNAL_SECRET } : {}), 'Content-Type': 'application/json' },
       body: JSON.stringify({ id, ...result }),
     });
   } catch (err) {
@@ -337,7 +338,7 @@ async function maybeIndexNode(soul, fullData) {
       communitySlug: fullData.communityId || '',
       createdAt:     fullData.createdAt   || Date.now(),
     });
-    if (indexed && queueForCategorisation && !fullData.category) {
+    if (indexed && queueForCategorisation && !fullData.category && !fullData.videoCID && !fullData.videoThumbnailCID) {
       setImmediate(() => queueForCategorisation(
         id, 'post',
         { title: fullData.title, content: fullData.content || '' },
@@ -568,6 +569,9 @@ const EPHEMERAL_PREFIXES = [
   'chat-presence', 'v3/chat-presence',
   'chat-read', 'v3/chat-read',
   'chats', 'v3/chats',
+  // Nearby location records: signed + short-lived, held by Gun's own store only — never copied to MySQL,
+  // never replayed from it (a stale row would resurrect a retracted location).
+  'nearby',
 ];
 
 function isEphemeral(soul) {
@@ -727,7 +731,11 @@ const server = http.createServer(app);
 // New posts/comments/polls must carry a fresh proof-of-work stamp and respect a
 // per-IP creation limit; see ../content-firewall.js. CONTENT_FIREWALL_MODE=log
 // reports without rejecting.
+const nearbyFirewall = createNearbyFirewall({
+  mode: process.env.CONTENT_FIREWALL_MODE === 'log' ? 'log' : 'enforce',
+});
 const contentFirewall = createContentFirewall({
+  nearby: nearbyFirewall,
   mode: process.env.CONTENT_FIREWALL_MODE === 'log' ? 'log' : 'enforce',
   limits: {
     perMinute: Number(process.env.CONTENT_CREATE_PER_MIN) || 6,
@@ -825,6 +833,15 @@ setImmediate(() => {
 });
 
 wireMySQL(gun);
+
+// Expired Nearby records: overwrite with an empty leaf so old locations don't sit on disk. Clients drop
+// records past their TTL anyway; this is housekeeping for people who closed the app without retracting.
+setInterval(() => {
+  for (const soul of nearbyFirewall.expiredSouls()) {
+    try { gun.get(soul).put({ r: '' }); } catch { /* ignore */ }
+    nearbyFirewall.forget(soul);
+  }
+}, 5 * 60_000).unref?.();
 moderation.setGun(gun);
 moderation.registerRoutes(app, requireSecret);
 registerCategoriseRoutes(app, requireSecret, db, gun);

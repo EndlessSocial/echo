@@ -19,6 +19,45 @@ interface VoteConfirmResponse {
 export class AuditService {
   private static readonly CLOUD_USER_KEY = 'interpoll_cloud_user';
   private static readonly RETURN_URL_KEY = 'interpoll_auth_return_url';
+  private static readonly NATIVE_SESSION_KEY = 'interpoll_native_session';
+  private static readonly NATIVE_PKCE_KEY = 'interpoll_native_pkce_verifier';
+  private static nativeFetchInstalled = false;
+
+  private static isNative(): boolean {
+    const Cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
+    return !!Cap?.isNativePlatform?.();
+  }
+
+  private static base64url(bytes: Uint8Array): string {
+    let bin = '';
+    for (const b of bytes) bin += String.fromCharCode(b);
+    return btoa(bin).replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
+  }
+
+  /**
+   * Native only: attach the bearer session to requests bound for the auth API.
+   * The app WebView's origin never receives the relay's cookies, so this header
+   * is how the relay recognises a signed-in native user. Scoped to the trusted
+   * API origin so the token is never sent anywhere else.
+   */
+  static installNativeSessionHeader(): void {
+    if (this.nativeFetchInstalled || !this.isNative()) return;
+    this.nativeFetchInstalled = true;
+    const original = globalThis.fetch.bind(globalThis);
+    globalThis.fetch = (input: RequestInfo | URL, init?: RequestInit) => {
+      try {
+        const token = localStorage.getItem(AuditService.NATIVE_SESSION_KEY);
+        const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input.url;
+        const apiOrigin = new URL(AuditService.getTrustedApiBase()).origin;
+        if (token && new URL(url, location.href).origin === apiOrigin) {
+          const headers = new Headers(init?.headers || (input instanceof Request ? input.headers : undefined));
+          if (!headers.has('Authorization')) headers.set('Authorization', `Session ${token}`);
+          return original(input, { ...init, headers });
+        }
+      } catch { /* fall through to the untouched request */ }
+      return original(input, init);
+    };
+  }
 
   private static getTrustedApiBase(): string {
     return config.auth.api;
@@ -199,6 +238,7 @@ export class AuditService {
         localStorage.setItem(this.CLOUD_USER_KEY, JSON.stringify(user));
       } else {
         this.clearCachedCloudUser();
+        this.clearNativeSession(); // relay no longer recognises the bearer
       }
       return user;
     } catch {
@@ -240,22 +280,25 @@ export class AuditService {
     const startUrl = `${this.getTrustedApiBase()}/auth/${provider}/start`;
 
     // In the native shell a full-page redirect can't come back: the OAuth
-    // callback lands on the web origin (endless.sbs), a different origin than
-    // the app's https://localhost WebView, so the session/redirect is lost.
-    // Instead open the system browser and rely on a deep-link return.
-    //
-    // NOTE (M4 — pending relay change): the relay must honour `platform=native`
-    // by redirecting the callback to `com.interpoll.app://auth/callback?token=…`
-    // (a token in the URL, not a cross-origin cookie). The deep-link listener in
-    // src/native/capacitorApp.ts already routes that return; until the relay is
-    // updated, native OAuth will open the browser but not complete sign-in.
-    // eslint-disable-next-line @typescript-eslint/no-var-requires
+    // callback lands on the web origin, a different origin than the app's
+    // https://localhost WebView, so the cookie session is unusable there.
+    // Instead open the system browser; the relay (platform=native) redirects to
+    // com.interpoll.app://auth/callback?code=…, which completeNativeOAuth()
+    // exchanges for a bearer session.
     const Cap = (globalThis as { Capacitor?: { isNativePlatform?: () => boolean } }).Capacitor;
     if (Cap?.isNativePlatform?.()) {
-      const nativeUrl = `${startUrl}?platform=native&redirect_uri=${encodeURIComponent('com.interpoll.app://auth/callback')}`;
-      import('@capacitor/browser')
-        .then(({ Browser }) => Browser.open({ url: nativeUrl }))
-        .catch(() => { window.location.href = nativeUrl; });
+      // PKCE: only this app instance, holding the verifier, can redeem the code
+      // that the relay hands to the custom scheme.
+      const verifier = this.base64url(crypto.getRandomValues(new Uint8Array(32)));
+      try { localStorage.setItem(this.NATIVE_PKCE_KEY, verifier); } catch { /* ignore */ }
+      void crypto.subtle.digest('SHA-256', new TextEncoder().encode(verifier)).then((digest) => {
+        const challenge = this.base64url(new Uint8Array(digest));
+        const nativeUrl = `${startUrl}?platform=native&redirect_uri=${encodeURIComponent('com.interpoll.app://auth/callback')}`
+          + `&code_challenge=${challenge}&code_challenge_method=S256`;
+        return import('@capacitor/browser')
+          .then(({ Browser }) => Browser.open({ url: nativeUrl }))
+          .catch(() => { window.location.href = nativeUrl; });
+      });
       return;
     }
 
@@ -263,25 +306,40 @@ export class AuditService {
   }
 
   /**
-   * Complete OAuth sign-in on native from a token delivered via deep link
-   * (`com.interpoll.app://auth/callback?token=…`). Called by the deep-link
-   * handler in src/native/capacitorApp.ts.
-   *
-   * TODO (M4 — blocked on relay change): the production relay
-   * (relay-server/relay-server-enhanced.js, gitignored) must be updated to
-   * (a) accept `platform=native` on /auth/{provider}/start, and (b) redirect
-   * the callback to the app scheme with a signed session token instead of
-   * setting a cross-origin cookie. Once the token format is known, exchange /
-   * verify it here and persist the cloud user via the existing session cache
-   * (see verifyCloudSession / CLOUD_USER_KEY). For now this only records the
-   * token so the flow is observable end-to-end.
+   * Complete OAuth sign-in on native from the one-time code delivered via deep
+   * link (`com.interpoll.app://auth/callback?code=…`). Exchanges it, with the
+   * PKCE verifier saved at start, for a bearer session that
+   * installNativeSessionHeader() attaches to API requests.
    */
-  static async completeNativeOAuth(token: string): Promise<void> {
-    if (!token) return;
+  static async completeNativeOAuth(code: string): Promise<boolean> {
+    if (!code) return false;
+    let verifier = '';
     try {
-      localStorage.setItem('interpoll_pending_native_oauth_token', token);
+      verifier = localStorage.getItem(this.NATIVE_PKCE_KEY) || '';
+      localStorage.removeItem(this.NATIVE_PKCE_KEY);
     } catch { /* storage unavailable */ }
-    console.info('[Auth] Received native OAuth token (handoff pending relay support)');
+    if (!verifier) return false;
+    try {
+      const res = await fetch(`${this.getTrustedApiBase()}/auth/native/exchange`, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ code, verifier }),
+      });
+      if (!res.ok) return false;
+      const body = await res.json() as { token?: string; user?: Record<string, unknown> };
+      if (!body.token) return false;
+      localStorage.setItem(this.NATIVE_SESSION_KEY, body.token);
+      this.installNativeSessionHeader();
+      if (body.user) localStorage.setItem(this.CLOUD_USER_KEY, JSON.stringify(body.user));
+      return true;
+    } catch {
+      return false;
+    }
+  }
+
+  /** Forget the native bearer session (sign-out on the app). */
+  static clearNativeSession(): void {
+    try { localStorage.removeItem(this.NATIVE_SESSION_KEY); } catch { /* ignore */ }
   }
 
   private static clearCachedCloudUser(): void {

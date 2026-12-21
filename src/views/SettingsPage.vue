@@ -1231,23 +1231,6 @@ html:not(.dark) .settings-inline-btn { color: var(--app-text); background: rgba(
 .toggle-switch--locked { cursor: not-allowed; opacity: 0.7; }
 .toggle-switch--locked .toggle-track { cursor: not-allowed; }
 
-/* Light mode coming soon notice */
-.theme-coming-soon {
-  display: inline-flex;
-  align-items: center;
-  gap: 7px;
-  margin-top: 10px;
-  padding: 7px 13px;
-  border-radius: 999px;
-  background: rgba(255,255,255,0.04);
-  border: 1px solid rgba(255,255,255,0.08);
-  font-size: 12px;
-  font-weight: 500;
-  color: var(--app-text-subtle);
-  letter-spacing: 0.01em;
-  width: fit-content;
-}
-
 /* ── Field inputs ───────────────────────────── */
 .field-group { display: flex; flex-direction: column; gap: 6px; }
 .field-label {

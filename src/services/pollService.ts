@@ -34,7 +34,7 @@ const LOCAL_POLL_BACKUP_TTL_MS = 30 * 60 * 1000;
 // `options` is deliberately excluded вЂ” it is a Gun reference resolved separately.
 const PARTIAL_HEAL_FIELDS = [
   'question', 'description', 'communityId', 'authorId', 'authorName',
-  'authorShowRealName', 'authorPubkey', 'contentSignature',
+  'authorShowRealName', 'authorPubkey', 'contentSignature', 'bindingSignature',
   'createdAt', 'expiresAt', 'isExpired', 'isPrivate',
   'allowMultipleChoices', 'showResultsBeforeVoting', 'requireLogin',
   'isEncrypted', 'encryptedContent', 'authTag', 'voteTrustPolicy',
@@ -186,6 +186,7 @@ export class PollService {
         authTag: poll.authTag,
         authorPubkey: poll.authorPubkey,
         contentSignature: poll.contentSignature,
+        bindingSignature: poll.bindingSignature,
       },
     };
   }
@@ -356,6 +357,7 @@ export class PollService {
       authTag: pollData.authTag || undefined,
       authorPubkey: pollData.authorPubkey || undefined,
       contentSignature: pollData.contentSignature || undefined,
+      bindingSignature: pollData.bindingSignature || undefined,
       voteTrustPolicy: this.parseVoteTrustPolicy(pollData.voteTrustPolicy),
       // Moderation/categorisation metadata вЂ” written by backend after AI classification
       ...(pollData.category  ? { category:  String(pollData.category)  } : {}),
@@ -1189,6 +1191,8 @@ export class PollService {
       const signature  = CryptoService.sign(contentHash, keyPair.privateKey);
       poll.authorPubkey      = keyPair.publicKey;
       poll.contentSignature  = signature;
+      const { pollBindingPayload } = await import('../utils/pollSignature');
+      poll.bindingSignature  = CryptoService.sign(pollBindingPayload(poll), keyPair.privateKey);
       logPollDebug('create', 'Poll signing completed', { pollId });
     } catch (err) { console.warn('Failed to sign poll:', err); }
 
@@ -1236,6 +1240,7 @@ export class PollService {
       authTag: poll.authTag,
       authorPubkey: poll.authorPubkey,
       contentSignature: poll.contentSignature,
+      bindingSignature: poll.bindingSignature,
       powNonce: poll.powNonce,
       voteTrustPolicy: poll.voteTrustPolicy ? JSON.stringify(poll.voteTrustPolicy) : undefined,
       // Namespace tag written into the Gun node вЂ” see belongsToNamespace().

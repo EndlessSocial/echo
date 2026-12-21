@@ -163,7 +163,10 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
       const integrityPayload = data.type === 'broadcast' ? effectivePayload : data;
       // Chat control messages never carry integrity fields — exempt them explicitly
       // regardless of POW_EXEMPT config so they aren't rejected at the hash check.
-      const CHAT_EXEMPT = new Set(['chat-read', 'chat-typing', 'chat-start', 'register-presence', 'ping', 'rtc-signal']);
+      // chat-message / chat-resend-request carry Signal ciphertext authenticated end-to-end and are
+      // sent by a registered session; the client never attaches _hash/_sig/_pow to them, so without
+      // this exemption the integrity pipeline below rejects every live chat frame (HASH_MISMATCH).
+      const CHAT_EXEMPT = new Set(['chat-read', 'chat-typing', 'chat-start', 'register-presence', 'ping', 'rtc-signal', 'chat-message', 'chat-resend-request', 'ping-peer']);
       const needsIntegrity   = data.type === 'broadcast' ? true : (!POW_EXEMPT.has(effectiveType) && !CHAT_EXEMPT.has(effectiveType));
 
       if (needsIntegrity) {
@@ -202,6 +205,11 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
           return;
         }
       }
+
+      // A user can have several live sockets (background service + open chat view, other tabs).
+      // Always address all of them: .find() picked only the first-registered one.
+      const socketsForUser = (uid) =>
+        Array.from(clients.values()).filter(c => c.userId === uid && c.ws.readyState === 1);
 
       switch (data.type) {
         case 'register': {
@@ -307,8 +315,8 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
           const recipientId = data.recipientId;
           const roomId = getChatRoomId(userId, recipientId);
           activeChatSessions.set(roomId, { users: [userId, recipientId], createdAt: Date.now() });
-          const recipientClient = Array.from(clients.values()).find(c => c.userId === recipientId);
-          if (recipientClient?.ws.readyState === 1) recipientClient.ws.send(JSON.stringify({ type: 'chat-invite', from: userId, roomId }));
+          const inviteFrame = JSON.stringify({ type: 'chat-invite', from: userId, roomId });
+          for (const c of socketsForUser(recipientId)) { try { c.ws.send(inviteFrame); } catch {} }
           break;
         }
 
@@ -329,25 +337,24 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
             dh: data.dh, n: data.n, pn: data.pn, ct: data.ct,
             timestamp: timestamp || Date.now(),
           });
-          await storeChatMessage(roomId, userId, recipientId, wireEnvelope, messageId);
 
-          // Attempt live delivery to recipient if their WS is open.
-          // We do NOT set delivered_at here — only the offline replay path sets it.
-          // Reason: if the recipient's decrypt fails (stale session, OPK mismatch, etc.)
-          // the message must remain replayable on their next reconnect.
-          // With delivered_at set, getPendingMessagesForUser skips it and it's permanently lost.
-          const recipientClient = Array.from(clients.values()).find(c => c.userId === recipientId);
-          const liveDelivered = recipientClient?.ws.readyState === 1;
-          if (liveDelivered) {
-            recipientClient.ws.send(JSON.stringify({
-              type: 'chat-message', from: userId,
-              messageId,
-              v: data.v, auth: data.auth, epoch: data.epoch, eph: data.eph,
-              opkId: data.opkId,
-              dh: data.dh, n: data.n, pn: data.pn, ct: data.ct,
-              timestamp: timestamp || Date.now(),
-            }));
-          }
+          // 1) LIVE DELIVERY FIRST, to every live socket of the recipient. This used to wait for
+          //    the MySQL insert (5-connection pool shared with the whole relay), so one slow query
+          //    delayed the message by as long as the queue took to drain.
+          // delivered_at is NOT set here — only the offline replay path sets it — so a failed
+          // decrypt on the recipient can still be replayed on their next reconnect.
+          const liveFrame = JSON.stringify({
+            type: 'chat-message', from: userId,
+            messageId,
+            v: data.v, auth: data.auth, epoch: data.epoch, eph: data.eph,
+            opkId: data.opkId,
+            dh: data.dh, n: data.n, pn: data.pn, ct: data.ct,
+            timestamp: timestamp || Date.now(),
+          });
+          for (const c of socketsForUser(recipientId)) { try { c.ws.send(liveFrame); } catch {} }
+
+          // 2) Persist for offline replay / resend requests.
+          await storeChatMessage(roomId, userId, recipientId, wireEnvelope, messageId);
 
           // Always ack the sender — the message is persisted and will be delivered
           // (live now, or via offline replay when recipient reconnects).
@@ -405,8 +412,8 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
             break;
           }
           const { recipientId, isTyping } = data;
-          const recipientClient = Array.from(clients.values()).find(c => c.userId === recipientId);
-          if (recipientClient?.ws.readyState === 1) recipientClient.ws.send(JSON.stringify({ type: 'chat-typing', from: userId, isTyping }));
+          const typingFrame = JSON.stringify({ type: 'chat-typing', from: userId, isTyping });
+          for (const c of socketsForUser(recipientId)) { try { c.ws.send(typingFrame); } catch {} }
           break;
         }
 
@@ -424,10 +431,8 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
           const roomId = getChatRoomId(userId, recipientId);
           await markMessagesAsRead(roomId, userId);
           // Find sender's live WS and push receipt immediately
-          const senderClient = Array.from(clients.values()).find(c => c.userId === recipientId);
-          if (senderClient?.ws.readyState === 1) {
-            senderClient.ws.send(JSON.stringify({ type: 'chat-read-receipt', from: userId, at: readAt }));
-          }
+          const readFrame = JSON.stringify({ type: 'chat-read-receipt', from: userId, at: readAt });
+          for (const c of socketsForUser(recipientId)) { try { c.ws.send(readFrame); } catch {} }
           // Also push back to receiver confirming the read (so their IDB gets updated)
           if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'chat-read-ack', ok: true }));
           break;
@@ -437,8 +442,8 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
           if (!userId) { if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQUIRED' })); break; }
           const rtcTo = data.to ? sanitizeId(String(data.to), 200) : null;
           if (!rtcTo) break;
-          const rtcRecipient = Array.from(clients.values()).find(c => c.userId === rtcTo);
-          if (rtcRecipient?.ws.readyState === 1) rtcRecipient.ws.send(JSON.stringify({ type: 'rtc-signal', from: userId, payload: data.payload }));
+          const rtcFrame = JSON.stringify({ type: 'rtc-signal', from: userId, payload: data.payload });
+          for (const c of socketsForUser(rtcTo)) { try { c.ws.send(rtcFrame); } catch {} }
           break;
         }
 
@@ -551,6 +556,18 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
         case 'ping':
           if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'pong' }));
           break;
+
+        // Authoritative presence: this process owns the live socket table, so it can answer
+        // "is <user> connected right now" exactly. (Previously only the separate Gun relay
+        // answered, and only if both users happened to register on that same relay.)
+        case 'ping-peer': {
+          if (!peerId || !userId) break;
+          const target = sanitizeId(String(data.peerId || ''), 200);
+          const pingId = typeof data.id === 'string' ? data.id.slice(0, 64) : '';
+          if (!target || !pingId) break;
+          if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'pong-peer', id: pingId, online: socketsForUser(target).length > 0, peerId: target }));
+          break;
+        }
 
         case 'request-pow': {
           const deviceId = data.deviceId || peerId;

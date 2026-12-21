@@ -1,0 +1,12 @@
+{
+  "name": "relay-server",
+  "version": "1.0.0",
+  "type": "module",
+  "main": "relay-server-enhanced.js",
+  "dependencies": {
+    "groq-sdk": "^1.6.0",
+    "interpoll-shared-validation": "file:../shared-validation",
+    "mysql2": "^3.6.0",
+    "ws": "^8.14.0"
+  }
+}

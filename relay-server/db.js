@@ -107,6 +107,11 @@ export async function initMySQL() {
     await addColIfMissing('controversial', `TINYINT(1)   NOT NULL DEFAULT 0`);
     await addColIfMissing('evergreen',     `TINYINT(1)   NOT NULL DEFAULT 1`);
     await addColIfMissing('locale',        `VARCHAR(16)  NOT NULL DEFAULT 'global'`);
+    // Gemini video review (see video-ai.js)
+    await addColIfMissing('ai_status',     `VARCHAR(16)  DEFAULT NULL`);
+    await addColIfMissing('ai_reason',     `VARCHAR(255) DEFAULT NULL`);
+    await addColIfMissing('ai_model',      `VARCHAR(64)  DEFAULT NULL`);
+    await addColIfMissing('ai_at',         `BIGINT       DEFAULT NULL`);
 
     await addIdxIfMissing('idx_category',      '(category)');
     await addIdxIfMissing('idx_nsfw',          '(nsfw)');

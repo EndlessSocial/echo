@@ -1,4 +1,3 @@
-import { StorageService } from './storageService';
 import { GunService } from './gunService';
 import { GUN_NAMESPACE } from '../utils/namespace';
 import config from '../config';
@@ -10,7 +9,8 @@ export async function createPublicAction(
   targetId: string, value: PublicAction['value'], createdAt = Date.now(),
 ): Promise<PublicAction> {
   // Signing a public observation must never generate/replace an account key.
-  const stored = await StorageService.getMetadata('nostr-keypair');
+  const { KeyService } = await import('./keyService');
+  const stored = await KeyService.readStoredKeyPair();
   if (!stored?.privateKey || stored.publicKey !== actor) throw new Error('ACTION_IDENTITY_UNAVAILABLE');
   const key = stored.privateKey;
   const nonce = Array.from(crypto.getRandomValues(new Uint8Array(16)), b => b.toString(16).padStart(2, '0')).join('');

@@ -98,8 +98,23 @@ export function usePollMomentum(poll: Ref<Poll | null>) {
     return (p.totalVotes || 0) / hours;
   });
 
-  /** Votes this device saw arrive in the last hour. */
-  const lastHourVotes = computed(() => gains.value.filter(g => now.value - g.t < 3_600_000).reduce((a, g) => a + g.n, 0));
+  /**
+   * Net votes gained in the last hour. Summing positive steps over-counted:
+   * the tally can dip transiently (0 while a page reloads, an optimistic vote
+   * reconciled) and climb back, so one real vote showed up as 2. Compare the
+   * current total with the last total seen before the window instead,
+   * clamped to [0, current total].
+   */
+  const lastHourVotes = computed(() => {
+    const list = snapshots.value;
+    if (!list.length) return 0;
+    const cutoff = now.value - 3_600_000;
+    const current = poll.value?.totalVotes ?? total(list[list.length - 1]);
+    let before: TallySnapshot | undefined;
+    for (const s of list) { if (s.t < cutoff) before = s; else break; }
+    const base = before ? total(before) : 0;
+    return Math.min(current, Math.max(0, current - base));
+  });
 
   const timeLeftMs = computed(() => (poll.value?.expiresAt ? Math.max(0, poll.value.expiresAt - now.value) : null));
 

@@ -575,10 +575,16 @@ const isLoadingPosts     = ref(true);
 // False until the first batch of posts/polls has landed. While false the feed shows
 // skeletons and is fully re-ranked on every update (see combinedFeed).
 const initialFeedSettled = ref(false);
+// When the first batch settled. Items that arrive later but were created before this
+// are backfill from a slower peer/relay, not new content: they join the bottom of the
+// feed (revealed by infinite scroll) instead of being pushed in on top while you read.
+let feedSettledAt = 0;
+const BACKFILL_GRACE_MS = 2 * 60_000;
 const bootStore = useBootStore();
 function settleInitialFeed() {
   if (initialFeedSettled.value) return;
   initialFeedSettled.value = true;
+  feedSettledAt = Date.now();
   isLoadingPosts.value = false;
   _rankDirty.value++;
   bootStore.markFirstFeedReady();
@@ -596,7 +602,8 @@ let networkTimer: ReturnType<typeof setInterval> | null = null;
 const networkGrace = setTimeout(() => { sampleNetwork(); networkTimer = setInterval(sampleNetwork, 5000); }, 8000);
 // Cleared on unmount: each remount used to stack another strip rotation.
 let stripTimer: ReturnType<typeof setInterval> | null = null;
-onUnmounted(() => { clearTimeout(networkGrace); if (networkTimer) clearInterval(networkTimer); if (stripTimer) clearInterval(stripTimer); });
+let stopHydrateWatch: (() => void) | null = null;
+onUnmounted(() => { stopHydrateWatch?.(); clearTimeout(networkGrace); if (networkTimer) clearInterval(networkTimer); if (stripTimer) clearInterval(stripTimer); });
 const greetingNow = new Date();
 const greeting = greetingFor(greetingNow);
 const greetingMood = (greetingNow.getHours() >= 23 || greetingNow.getHours() < 5) ? 'sleepy' : 'happy';
@@ -953,7 +960,15 @@ const combinedFeed = computed(() => {
       communityStore.joinedCommunities,
     );
     const rankedIds = ranked.map(r => r.id);
-    _rankedOrder.value = fullRerank ? rankedIds : [...rankedIds, ...existingOrder];
+    if (fullRerank) {
+      _rankedOrder.value = rankedIds;
+    } else {
+      // Genuinely new content goes on top; late-arriving older items go underneath.
+      const createdOf = (id: string) => _rankedItems.get(id)?.createdAt ?? 0;
+      const fresh = rankedIds.filter(id => createdOf(id) >= feedSettledAt - BACKFILL_GRACE_MS);
+      const backfill = rankedIds.filter(id => createdOf(id) < feedSettledAt - BACKFILL_GRACE_MS);
+      _rankedOrder.value = [...fresh, ...existingOrder, ...backfill];
+    }
   }
 
   // Materialise from stable order, skipping items filtered out
@@ -1138,18 +1153,22 @@ async function subscribeNewCommunities(communities: typeof communityStore.commun
     .slice(0, HOME_GUN_FEED_MAX_COMMUNITIES)
     .filter((c: any) => !subscribedCommunityIds.has(c.id));
   if (toSubscribe.length === 0) return;
-  for (const community of toSubscribe) {
-    subscribedCommunityIds.add(community.id);
-    const timeoutPromise = new Promise<void>(resolve => setTimeout(resolve, 8000));
-    await Promise.race([
-      Promise.all([
-        postStore.loadPostsForCommunity(community.id),
-        pollStore.loadPollsForCommunity(community.id),
-      ]),
-      timeoutPromise,
-    ]);
-  }
+  // In parallel: loading one space at a time (each allowed up to 8s) left a
+  // fresh visitor ("Look around first", nothing joined) staring at an empty
+  // feed while the first few spaces answered one by one.
+  for (const community of toSubscribe) subscribedCommunityIds.add(community.id);
+  const batch = Promise.all(toSubscribe.map(community => Promise.race([
+    Promise.all([
+      postStore.loadPostsForCommunity(community.id),
+      pollStore.loadPollsForCommunity(community.id),
+    ]).catch(() => undefined),
+    new Promise<void>(resolve => setTimeout(resolve, 8000)),
+  ]))).then(() => undefined);
+  communityLoadsPending = Promise.all([communityLoadsPending, batch]).then(() => undefined);
+  await batch;
 }
+// Resolves once every space load started so far has answered (or timed out).
+let communityLoadsPending: Promise<void> = Promise.resolve();
 
 async function tryRecoverEmptyFeedFromGun() {
   if (combinedFeed.value.length > 0) return;
@@ -1212,11 +1231,15 @@ onMounted(async () => {
   // stopped arriving for a moment, or a 12s cap so nobody is stuck behind a dead relay.
   const settleCap = setTimeout(settleInitialFeed, 12000);
   let quietTimer: ReturnType<typeof setTimeout> | null = null;
+  // The quiet-period shortcut only counts once the relay feed request has answered —
+  // otherwise a fast IndexedDB warmup settles the feed and the relay batch then
+  // trickles in on top of it.
+  let feedRequestDone = false;
   // Not `immediate`: its callback would run before stopSyncWatch is assigned
   // (TDZ throw), aborting onMounted and the feed warmup below.
   const stopSyncWatch = watch(() => combinedFeed.value.length, (n) => {
     if (initialFeedSettled.value) { stopSyncWatch(); return; }
-    if (n === 0) return;
+    if (n === 0 || !feedRequestDone) return;
     if (quietTimer) clearTimeout(quietTimer);
     quietTimer = setTimeout(settleInitialFeed, 900);
   });
@@ -1274,36 +1297,57 @@ onMounted(async () => {
 
   const feedPromise = communityStore.loadCommunities();
 
-  await feedPromise;
+  await feedPromise.catch(() => {});
+  feedRequestDone = true;
   if (combinedFeed.value.length === 0) {
     await tryRecoverEmptyFeedFromGun();
     ensureInitialFeedVisible('empty-feed-recovery');
   }
-  settleInitialFeed();
+  // A full first page is enough to show. Otherwise give the posts/polls that the
+  // community load kicked off a moment to land (the quiet watch above settles as
+  // soon as they stop arriving; this covers the case where nothing more comes).
+  if (combinedFeed.value.length >= 8) settleInitialFeed();
+  else if (combinedFeed.value.length > 0) setTimeout(settleInitialFeed, 2500);
+  else {
+    // Nothing yet: keep the skeleton until the space loads kicked off above
+    // have answered, instead of declaring "No content yet" while they're in
+    // flight. settleCap (12s) still bounds the wait.
+    await new Promise(r => setTimeout(r, 0)); // let the communities watcher start its batch
+    await communityLoadsPending;
+    setTimeout(settleInitialFeed, combinedFeed.value.length ? 600 : 0);
+  }
 
-  // Single deduped hydration pass — runs once after feed is populated.
-  // Collapsed from 3 separate calls (early watch + post-feedPromise + 5s timeout)
-  // that all fetched the same first-30 IDs.
-  void (async () => {
-    try {
-      const visiblePostIds = combinedFeed.value
-        .filter(item => item.type === 'post').slice(0, 30)
-        .map(item => item.data.id as string);
-      const visiblePollIds = combinedFeed.value
-        .filter(item => item.type === 'poll').slice(0, 30)
-        .map(item => item.data.id as string);
-      await Promise.allSettled([
-        visiblePostIds.length ? postStore.hydrateCommentCounts(visiblePostIds) : Promise.resolve(),
-        visiblePollIds.length
-          ? fetchVoteTallies(visiblePollIds).then(tallies => {
-              for (const [id, tally] of Object.entries(tallies)) {
-                if (tally) pollStore.patchPollTally(id, tally);
-              }
-            })
-          : Promise.resolve(),
-      ]);
-    } catch { /* non-fatal */ }
-  })();
+  // Hydrate relay-derived comment counts and vote tallies for whatever the feed
+  // shows — including items revealed later by scrolling or late arrivals, which
+  // the old one-shot pass (first 30 only) left at the stale Gun-node value.
+  const hydratedIds = new Set<string>();
+  let hydrateTimer: ReturnType<typeof setTimeout> | null = null;
+  const hydrateVisible = () => {
+    const postIds: string[] = [];
+    const pollIds: string[] = [];
+    for (const item of combinedFeed.value) {
+      const key = `${item.type}-${item.data.id}`;
+      if (hydratedIds.has(key)) continue;
+      hydratedIds.add(key);
+      (item.type === 'post' ? postIds : pollIds).push(item.data.id as string);
+    }
+    void Promise.allSettled([
+      postIds.length ? postStore.hydrateCommentCounts(postIds) : Promise.resolve(),
+      pollIds.length
+        ? fetchVoteTallies(pollIds).then(tallies => {
+            for (const [id, tally] of Object.entries(tallies)) {
+              if (tally) pollStore.patchPollTally(id, tally);
+            }
+          })
+        : Promise.resolve(),
+    ]);
+  };
+  hydrateVisible();
+  // Created after awaits, so it is not bound to the component: stop it on unmount.
+  stopHydrateWatch = watch(() => combinedFeed.value.length, () => {
+    if (hydrateTimer) clearTimeout(hydrateTimer);
+    hydrateTimer = setTimeout(hydrateVisible, 600);
+  });
 
   // Heavy user-dependent init — runs in background, non-blocking
   void (async () => {
@@ -1830,12 +1874,11 @@ if (typeof window !== 'undefined') {
   .desktop-tag-strip { padding: 0 0 12px; }
   .feed-scope-tabs { background: rgba(255,255,255,0.04); }
 
-  /* Feed cards: rounded panel with the accent edge */
+  /* Feed cards: rounded panel */
   html.dark .hp-root .feed-list .post-card,
   html.dark .hp-root .feed-list .poll-card {
-    border-radius: 0 14px 14px 0 !important;
+    border-radius: 14px !important;
     border: 1px solid #2b332f !important;
-    box-shadow: inset 4px 0 0 var(--app-accent) !important;
     background: var(--app-bg-elevated) !important;
   }
 }

@@ -241,7 +241,7 @@
             </div>
             <div class="field-group">
               <label class="field-label">{{ $ui("WebSocket URL") }}</label>
-              <div class="field-wrap"><input class="field-native mono-sm" v-model="newRelay.ws" placeholder="wss://..." /></div>
+              <div class="field-wrap"><input class="field-native mono-sm" v-model="newRelay.ws" placeholder="wss://... or https://..." /></div>
             </div>
             <div class="field-group">
               <label class="field-label">{{ $ui("Gun URL") }}</label>
@@ -734,12 +734,29 @@ async function resetGunPeers() {
 
 
 // --- Computed ---
+// Normalise what people actually paste: the WebSocket field used to accept only
+// ws(s)://, so a valid https:// relay address was rejected. https→wss, http→ws,
+// and a bare host gets the secure scheme.
+function normaliseRelayUrl(raw: string, kind: 'ws' | 'http'): string | null {
+  let v = raw.trim();
+  if (!v) return null;
+  if (kind === 'ws') v = v.replace(/^https:\/\//i, 'wss://').replace(/^http:\/\//i, 'ws://');
+  else v = v.replace(/^wss:\/\//i, 'https://').replace(/^ws:\/\//i, 'http://');
+  if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(v)) v = `${kind === 'ws' ? 'wss' : 'https'}://${v}`;
+  try {
+    const u = new URL(v);
+    const ok = kind === 'ws' ? (u.protocol === 'wss:' || u.protocol === 'ws:') : (u.protocol === 'https:' || u.protocol === 'http:');
+    return ok && u.hostname ? v.replace(/\/$/, '') : null;
+  } catch { return null; }
+}
+const normalisedRelay = computed(() => ({
+  ws: normaliseRelayUrl(newRelay.value.ws, 'ws'),
+  gun: normaliseRelayUrl(newRelay.value.gun, 'http'),
+  api: normaliseRelayUrl(newRelay.value.api, 'http'),
+}));
 const canAddRelay = computed(() => {
-  const { label, ws, gun, api } = newRelay.value;
-  return label.trim()
-    && /^wss?:\/\/.+/.test(ws.trim())
-    && /^https?:\/\/.+/.test(gun.trim())
-    && /^https?:\/\/.+/.test(api.trim());
+  const { ws, gun, api } = normalisedRelay.value;
+  return !!(newRelay.value.label.trim() && ws && gun && api);
 });
 
 // --- Helpers ---
@@ -876,9 +893,9 @@ function addRelay() {
   if (!canAddRelay.value) return;
   RelayManager.addRelay({
     label: newRelay.value.label.trim(),
-    ws: newRelay.value.ws.trim(),
-    gun: newRelay.value.gun.trim(),
-    api: newRelay.value.api.trim(),
+    ws: normalisedRelay.value.ws!,
+    gun: normalisedRelay.value.gun!,
+    api: normalisedRelay.value.api!,
     isTor: newRelay.value.isTor,
     priority: newRelay.value.priority,
   });

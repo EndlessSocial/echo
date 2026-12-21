@@ -15,6 +15,8 @@ export async function initCapacitorApp(router: Router): Promise<void> {
   if (!Capacitor.isNativePlatform()) return;
 
   const { App } = await import('@capacitor/app');
+  const { AuditService } = await import('@/services/auditService');
+  AuditService.installNativeSessionHeader();
 
   // ── Hardware back button ────────────────────────────────────────────────
   App.addListener('backButton', ({ canGoBack }) => {
@@ -47,17 +49,17 @@ export async function handleDeepLink(url: string, router: Router): Promise<void>
   if (!url) return;
 
   // 1. OAuth return — custom scheme or https path ending in /auth/callback.
-  //    (M4) The relay is expected to redirect here with a `token` query param.
+  //    The relay redirects here with a one-time `code` (PKCE-bound).
   if (url.includes('/auth/callback') || url.startsWith('com.interpoll.app://auth')) {
     try {
       const { Browser } = await import('@capacitor/browser');
       await Browser.close();
     } catch { /* browser may already be closed */ }
 
-    const token = extractQueryParam(url, 'token');
-    const { AuditService } = await import('@/services/auditService');
-    if (token && typeof (AuditService as unknown as { completeNativeOAuth?: (t: string) => Promise<void> }).completeNativeOAuth === 'function') {
-      await (AuditService as unknown as { completeNativeOAuth: (t: string) => Promise<void> }).completeNativeOAuth(token);
+    const code = extractQueryParam(url, 'code');
+    if (code) {
+      const { AuditService } = await import('@/services/auditService');
+      await AuditService.completeNativeOAuth(code);
     }
     router.push('/auth/callback');
     return;

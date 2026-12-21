@@ -1,6 +1,6 @@
 import { expect, it } from 'vitest';
 import { CryptoService } from '../src/services/cryptoService';
-import { verifyPollSignature } from '../src/utils/pollSignature';
+import { verifyPollSignature, pollBindingPayload } from '../src/utils/pollSignature';
 import { schnorr } from '@noble/curves/secp256k1.js';
 import { bytesToHex, hexToBytes } from '@noble/hashes/utils';
 import type { Poll } from '../src/types/poll';
@@ -60,4 +60,21 @@ it('read normalization and offline backups reject altered signed content', async
   const cached = await service.readLocalPollMap();
   expect(Object.keys(cached)).toEqual(['original']);
   expect(cached.original.poll.signatureStatus).toBe('legacy-verified');
+});
+it('v2 binding signature covers options and voting rules', () => {
+  const poll = signed();
+  poll.options = [{ id: 'b', text: 'B', votes: 0, voters: [] }, { id: 'a', text: 'A', votes: 0, voters: [] }];
+  poll.bindingSignature = CryptoService.sign(pollBindingPayload(poll), privateKey);
+  expect(verifyPollSignature(poll)).toBe('verified');
+  // Gun returns options unordered; order must not matter.
+  expect(verifyPollSignature({ ...poll, options: [...poll.options].reverse() })).toBe('verified');
+  for (const change of [
+    { options: [{ id: 'a', text: 'A', votes: 0, voters: [] }, { id: 'b', text: 'Changed', votes: 0, voters: [] }] },
+    { options: [{ id: 'a', text: 'A', votes: 0, voters: [] }] },
+    { allowMultipleChoices: true }, { requireLogin: true }, { expiresAt: poll.expiresAt + 1 }, { description: 'x' },
+  ]) {
+    expect(verifyPollSignature({ ...poll, ...change } as Poll)).toBe('invalid');
+  }
+  // Vote counters stay unsigned.
+  expect(verifyPollSignature({ ...poll, options: poll.options.map(o => ({ ...o, votes: 9 })) })).toBe('verified');
 });

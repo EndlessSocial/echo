@@ -32,7 +32,25 @@ import { ui, formatUi } from '../i18n';
 const route = useRoute();
 const reduced = prefersReducedMotion();
 
-const showSnow = computed(() => !reduced && seasonalEnabled.value
+// Snow is a rare treat, never a constant overlay: only on big screens with a
+// fine pointer (never phones/tablets, where the animation costs battery and
+// frames), only in ~1 of 4 sessions, and only for a short burst.
+const SNOW_BURST_MS = 25_000;
+const bigScreen = typeof window !== 'undefined'
+  && window.matchMedia('(min-width: 1024px) and (pointer: fine)').matches;
+const snowThisSession = (() => {
+  if (!bigScreen) return false;
+  try {
+    const k = 'echo:snow-roll';
+    let v = sessionStorage.getItem(k);
+    if (v === null) { v = Math.random() < 0.25 ? '1' : '0'; sessionStorage.setItem(k, v); }
+    return v === '1';
+  } catch { return false; }
+})();
+const snowBurst = ref(snowThisSession);
+let snowTimer: ReturnType<typeof setTimeout> | null = snowThisSession
+  ? setTimeout(() => { snowBurst.value = false; }, SNOW_BURST_MS) : null;
+const showSnow = computed(() => !reduced && snowBurst.value && seasonalEnabled.value
   && ['snow', 'new-year'].includes(seasonFor(new Date()) ?? '')
   && !/^\/(chat|messages|call)/.test(route.path));
 const flakes = Array.from({ length: 16 }, (_, id) => ({
@@ -99,7 +117,7 @@ onMounted(() => {
     },
   });
 });
-onBeforeUnmount(() => { cleanup?.(); if (hopTimer) clearTimeout(hopTimer); });
+onBeforeUnmount(() => { cleanup?.(); if (hopTimer) clearTimeout(hopTimer); if (snowTimer) { clearTimeout(snowTimer); snowTimer = null; } });
 </script>
 
 <style scoped>

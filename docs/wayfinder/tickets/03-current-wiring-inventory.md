@@ -3,7 +3,7 @@ id: 03
 title: Current wiring inventory
 map: ../MAP-p2p-recomposition.md
 labels: [wayfinder:task]
-status: open
+status: closed
 assignee:
 blocked-by: []
 ---

@@ -250,6 +250,10 @@ onMounted(() => {
 
   if (type === 'community' && id) {
     mode.value = 'link';
+    // The fragment is the community's AES key; keep it in memory only (the
+    // address bar is scrubbed below) and pre-fill the link so Join just works.
+    if (fragment) inviteKey.value = fragment;
+    inviteUrl.value = `${window.location.origin}/join/community/${encodeURIComponent(id)}`;
     void preloadCommunity(id);
   }
 
@@ -270,6 +274,8 @@ const inviteUrl         = ref('');
 const linkError         = ref('');
 const joiningLink       = ref(false);
 const preloadedCommunity = ref<any>(null);
+/** Invite key from the opened link's fragment (never persisted in the URL). */
+const inviteKey         = ref('');
 
 async function preloadCommunity(id: string) {
   try {
@@ -282,8 +288,10 @@ async function joinViaLink() {
   if (!inviteUrl.value.trim()) { linkError.value = 'Please enter an invite URL.'; return; }
 
   let communityId = '';
+  let key = '';
   try {
     const url = new URL(inviteUrl.value.trim());
+    key = url.hash.replace(/^#/, '');
     // Pattern: /join/community/:id
     const room = url.pathname.match(/\/join\/chatroom\/([^/]+)/);
     if (room) { void router.push(`/chatroom/${room[1]}`); return; }
@@ -301,7 +309,12 @@ async function joinViaLink() {
 
   joiningLink.value = true;
   try {
-    await CommunityService.joinCommunity(communityId);
+    key = key || inviteKey.value;
+    // Encrypted communities need the key to be imported, or their content
+    // stays unreadable after "joining".
+    if (key) await CommunityService.joinPrivateCommunity(communityId, key, 'invite');
+    else await CommunityService.joinCommunity(communityId);
+    inviteKey.value = '';
     joined.value = true;
     setTimeout(() => router.replace(`/community/${communityId}`), 1200);
   } catch (e) {
