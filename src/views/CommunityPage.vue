@@ -118,6 +118,12 @@
           :class="{ active: contentFilter === 'polls' }"
           @click="contentFilter = 'polls'"
         >{{ $ui("Polls") }}</button>
+        <button
+          class="tab-btn"
+          :class="{ active: sortMostViewed }"
+          :aria-pressed="sortMostViewed"
+          @click="sortMostViewed = !sortMostViewed"
+        >{{ $ui("Most viewed") }}</button>
       </div>
 
       <!-- Encrypted community hint (shown inline, does not block content feed) -->
@@ -485,6 +491,8 @@ import { InviteLinkService } from '../services/inviteLinkService';
 import { shareLink } from '../composables/useShare';
 import { ModerationService, moderationVersion } from '../services/moderationService';
 import { useFeedPreferences } from '../composables/useFeedPreferences';
+import { fetchFeedPage } from '../services/relayFeedService';
+import { GUN_NAMESPACE } from '../services/gunService';
 import { rankFeedItems, postEngagement, pollEngagement } from '../utils/feedRanking';
 import { useBurst } from '../composables/useBurst';
 
@@ -506,6 +514,55 @@ const isJoined = computed(() => communityStore.isJoined(communityId.value));
 const isLoading = ref(true);
 const isJoining = ref(false);
 const contentFilter = ref<'all' | 'posts' | 'polls'>('all');
+
+// ── Most viewed ────────────────────────────────────────────────────────────
+// Same approach as the Home tab: the relay ranks this community's posts and
+// polls by view count (GET /api/feed?sort=views&communityIds=…), we order what
+// this device already holds by it and copy the counts onto the cards. Nothing
+// is injected from REST, since v4+ namespaces stay Gun-only.
+const sortMostViewed = ref(false);
+const viewRanking = ref<Map<string, number>>(new Map()); // `${type}:${id}` → views
+const viewRankingFor = ref('');                          // community the ranking belongs to
+let viewRankingFetchedAt = 0;
+let viewRankingRequest = 0;
+
+async function loadViewRanking(force = false): Promise<void> {
+  const id = communityId.value;
+  if (!id) return;
+  if (!force && viewRankingFor.value === id && Date.now() - viewRankingFetchedAt < 60_000) return;
+  const request = ++viewRankingRequest;
+  const ranking = new Map<string, number>();
+  const postCounts: Record<string, { viewCount: number; uniqueViewers: number }> = {};
+  const pollCounts: Record<string, { viewCount: number; uniqueViewers: number }> = {};
+  let offset = 0;
+  for (let page = 0; page < 2; page++) {
+    const res = await fetchFeedPage({
+      sort: 'views', communityIds: id, limit: 50, offset, dataVersion: GUN_NAMESPACE,
+    });
+    if (request !== viewRankingRequest) return; // the user moved to another community
+    for (const item of res.items) {
+      const itemId = item.data?.id;
+      if (!itemId) continue;
+      const views = Number(item.data.viewCount) || 0;
+      const counts = { viewCount: views, uniqueViewers: Number(item.data.uniqueViewers) || 0 };
+      ranking.set(`${item.type}:${itemId}`, views);
+      if (item.type === 'post') postCounts[itemId] = counts;
+      else pollCounts[itemId] = counts;
+    }
+    if (typeof res.nextOffset !== 'number') break; // last page, or a relay without sort=views
+    offset = res.nextOffset;
+  }
+  if (ranking.size === 0) return; // relay unreachable or nothing ranked: keep the last good one
+  postStore.patchViewCounts(postCounts);
+  pollStore.patchViewCounts(pollCounts);
+  viewRanking.value = ranking;
+  viewRankingFor.value = id;
+  viewRankingFetchedAt = Date.now();
+}
+
+watch([sortMostViewed, communityId], ([on]) => {
+  if (on) void loadViewRanking();
+});
 const currentUserId = ref('');
 const voteVersion = ref(0);
 const descriptionExpanded = ref(false);
@@ -720,6 +777,14 @@ const displayedContent = computed(() => {
 
       items.push({ type: 'poll', data: poll, createdAt: poll.createdAt, flagged: filterResult.flagged });
     });
+  }
+
+  if (sortMostViewed.value) {
+    const ranking = viewRankingFor.value === communityId.value ? viewRanking.value : new Map<string, number>();
+    const views = (i: { type: string; data: any }) =>
+      ranking.get(`${i.type}:${i.data.id}`) ?? (Number(i.data.viewCount) || 0);
+    // No poll promotion here: the order is the ranking the user asked for.
+    return items.sort((a, b) => (views(b) - views(a)) || (b.createdAt - a.createdAt));
   }
 
   if (feedPreferences.value.mode === 'latest') {
