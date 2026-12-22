@@ -6,7 +6,8 @@
 //     <nonce> is the per-connection value the relay sent in its `welcome` frame. A captured
 //     proof is useless on any other connection.
 //   • HTTP:         `Authorization: Signed <pub>:<ts>:<sig>`, sig over
-//     `interpoll/http/v1:<purpose>:<ts>`, ts within ±5 min of the relay clock.
+//     `interpoll/http/v1:<purpose>:<ts>`, ts within ±5 min of the relay clock. Uploads and
+//     deletes accept each signature once (claimSignedRequest).
 import crypto from 'crypto';
 import { verifyRawSchnorr } from '../shared-validation/signatures.js';
 
@@ -45,6 +46,21 @@ export function verifySignedRequest(req, purpose, now = Date.now()) {
   if (!HEX64.test(pub) || !HEX128.test(sig) || !Number.isSafeInteger(ts)) return null;
   if (Math.abs(now - ts) > SIGNED_REQUEST_MAX_SKEW_MS) return null;
   return verifyRawSchnorr(httpAuthMessage(purpose, ts), sig, pub) ? pub : null;
+}
+
+// signature -> time it stops being valid anyway. Fixed TTL, so insertion order is expiry order.
+const usedSignatures = new Map();
+
+/** Marks a verified `Signed` header as used. False when it was already used. */
+export function claimSignedRequest(req, now = Date.now()) {
+  const sig = String(req.headers.authorization || '').trim().split(':').pop().toLowerCase();
+  for (const [key, expiresAt] of usedSignatures) {
+    if (expiresAt > now) break;
+    usedSignatures.delete(key);
+  }
+  if (usedSignatures.has(sig)) return false;
+  usedSignatures.set(sig, now + 2 * SIGNED_REQUEST_MAX_SKEW_MS + 60_000);
+  return true;
 }
 
 /** Legacy `Authorization: Bearer <id>` value, or '' if absent. Unauthenticated: a claim only. */

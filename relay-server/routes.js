@@ -26,10 +26,10 @@ import {
 import {
   voteRegistry, pollPolicyRegistry, normalizePollPolicyRecord,
   reserveVoteSlot, RECEIPT_LOG_FILE, savePollPolicyRegistrySync, MAX_VOTE_REGISTRY,
-  saveVoteRegistrySync,
+  saveVoteRegistrySync, purgeCachedContent,
 } from './persistence.js';
 import { queueForCategorisation } from './auto-categorise.js';
-import { verifySignedRequest, legacyBearer, UPLOAD_AUTH_MODE, timingSafeEqualStr } from './request-auth.js';
+import { verifySignedRequest, claimSignedRequest, legacyBearer, UPLOAD_AUTH_MODE, timingSafeEqualStr } from './request-auth.js';
 
 // Upload auth: a request signed by the uploader's key (Authorization: Signed …), budgeted per
 // key and per IP. Unsigned legacy clients get a much smaller per-IP budget until
@@ -57,6 +57,12 @@ function authorizeUpload(req, res, purpose, clientIp, limits) {
       res.end(JSON.stringify({ ok: false, error: 'Too many uploads' }));
       return null;
     }
+  }
+  // Clients sign a fresh header per request, so each one is good for a single upload/delete.
+  if (signedPub && !claimSignedRequest(req)) {
+    res.writeHead(401, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ ok: false, error: 'Unauthorized: signed request already used' }));
+    return null;
   }
   return principal;
 }
@@ -182,7 +188,18 @@ function serializePost(d, nsPrefix) {
 function isSaneFeedText(v) { return typeof v === 'string' && v.trim().length > 0 && !/^\d{8,}$/.test(v.trim()); }
 function isSaneFeedId(v) { return typeof v === 'string' && /^[A-Za-z][\w-]{0,127}$/.test(v); }
 
-server.on('request', async (req, res) => {
+// Stream a file to the client. A missing or unreadable file ends this response only.
+function pipeFile(res, path, options) {
+  const stream = fs.createReadStream(path, options);
+  stream.on('error', (err) => {
+    if (res.headersSent) { res.destroy(); return; }
+    sendError(res, 404, 'Not found', err, 'file stream');
+  });
+  res.on('close', () => stream.destroy());
+  stream.pipe(res);
+}
+
+async function handleRequest(req, res) {
   setSecurityHeaders(res);
   setCorsHeaders(req, res);
 
@@ -205,7 +222,9 @@ server.on('request', async (req, res) => {
     return;
   }
 
-  const url = new URL(req.url, `http://localhost:${PORT}`);
+  let url;
+  try { url = new URL(req.url, `http://localhost:${PORT}`); }
+  catch { res.writeHead(400); res.end('Bad request'); return; }
   const clientIp = req.headers['x-real-ip'] || req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
   const httpRateLimit = getHttpRateLimitContext(req, url, clientIp);
   const httpCheck = rateLimiter.checkHttp(httpRateLimit.bucketId, httpRateLimit.limit);
@@ -220,12 +239,7 @@ server.on('request', async (req, res) => {
     const name = url.pathname.slice(1); // 'install.sh' or 'vps.sh'
     const file = new URL(`../../${name}`, import.meta.url).pathname;
     res.setHeader('Content-Type', 'text/plain');
-    try {
-      fs.createReadStream(file).pipe(res);
-    } catch (e) {
-      res.writeHead(404, { 'Content-Type': 'text/plain' });
-      res.end('Not found');
-    }
+    pipeFile(res, file);
     return;
   }
 
@@ -1557,7 +1571,9 @@ server.on('request', async (req, res) => {
       const before     = parseInt(url.searchParams.get('before') || '0') || 0;
       const nsfwFilter = url.searchParams.get('nsfwFilter') || 'none';
       const locale     = url.searchParams.get('locale') || '';
-      const viewerPub  = (req.headers.authorization || '').replace('Bearer ', '').trim() || '';
+      // View history is personal: it shapes the feed only when the request is signed by that key.
+      // Unsigned callers still get the feed, without the history-derived preferences.
+      const viewerPub  = verifySignedRequest(req, 'personalised-feed') || '';
 
       // Explicit overrides from client (optional — client can still pass these)
       const rawCats = url.searchParams.get('categories') || '';
@@ -1716,7 +1732,7 @@ server.on('request', async (req, res) => {
   if (url.pathname.startsWith('/admin/')) {
     const authHeader = req.headers['authorization'] || '';
     const token = authHeader.startsWith('Bearer ') ? authHeader.slice(7).trim() : '';
-    const validSecret = process.env.ADMIN_SECRET || process.env.API_INDEX_SECRET;
+    const validSecret = process.env.ADMIN_SECRET;
     if (!token || !validSecret || !timingSafeEqualStr(token, validSecret)) { res.writeHead(401, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Unauthorized' })); return; }
 
     if (req.method === 'GET' && url.pathname === '/admin/mod/stats') {
@@ -1734,8 +1750,8 @@ server.on('request', async (req, res) => {
       try {
         const status = url.searchParams.get('status') || 'pending';
         const type   = url.searchParams.get('type') || '';
-        const limit  = Math.min(parseInt(url.searchParams.get('limit') || '50', 10), 200);
-        const offset = parseInt(url.searchParams.get('offset') || '0', 10);
+        const limit  = Math.max(1, Math.min(parseInt(url.searchParams.get('limit') || '50', 10) || 50, 200));
+        const offset = Math.max(0, parseInt(url.searchParams.get('offset') || '0', 10) || 0);
         const allowed = ['pending', 'approved', 'removed'];
         const safeStatus = allowed.includes(status) ? status : 'pending';
         let where = 'WHERE status = ?';
@@ -1779,6 +1795,7 @@ server.on('request', async (req, res) => {
         const { itemId, reason, reviewedBy } = JSON.parse(body);
         if (!itemId) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'itemId required' })); return; }
         await Promise.all([db.execute(`UPDATE mod_queue SET status='removed', reason=?, reviewed_by=?, reviewed_at=? WHERE id=?`, [reason || null, reviewedBy || 'admin', Date.now(), itemId]), db.execute(`UPDATE search_index SET mod_status='removed' WHERE id=?`, [itemId])]);
+        purgeCachedContent(itemId);
         res.writeHead(200, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }));
       } catch (err) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: err.message })); }
       return;
@@ -2106,7 +2123,6 @@ server.on('request', async (req, res) => {
         res.end(JSON.stringify({ error: 'Not found or expired' }));
         return;
       }
-      const { createReadStream, statSync } = await import('fs');
       const { stat } = await import('fs/promises');
       const fileSize = row.byte_size || (await stat(row.blob_path).then(s => s.size).catch(() => 0));
       const mimeType = row.mime_type || 'application/octet-stream';
@@ -2126,7 +2142,10 @@ server.on('request', async (req, res) => {
         const match = rangeHeader.match(/bytes=(\d+)-(\d*)/);
         if (match) {
           const start = parseInt(match[1], 10);
-          const end   = match[2] ? parseInt(match[2], 10) : Math.min(start + 1024 * 1024 - 1, fileSize - 1);
+          const end   = Math.min(match[2] ? parseInt(match[2], 10) : start + 1024 * 1024 - 1, fileSize - 1);
+          if (start > end) {
+            res.writeHead(416, { 'Content-Range': `bytes */${fileSize}` }); res.end(); return;
+          }
           const chunkSize = end - start + 1;
           res.writeHead(206, {
             'Content-Type':   mimeType,
@@ -2137,7 +2156,7 @@ server.on('request', async (req, res) => {
             ...lockdown,
             ...(!isVideo && !isImage ? { 'Content-Disposition': `attachment; filename="${mediaId}"` } : {}),
           });
-          createReadStream(row.blob_path, { start, end }).pipe(res);
+          pipeFile(res, row.blob_path, { start, end });
           return;
         }
       }
@@ -2155,7 +2174,7 @@ server.on('request', async (req, res) => {
         headers['Content-Disposition'] = `attachment; filename="${mediaId}"`;
       }
       res.writeHead(200, headers);
-      createReadStream(row.blob_path).pipe(res);
+      pipeFile(res, row.blob_path);
 
       // Mark downloaded only for non-sender fetches (sender previews shouldn't delete the blob)
       const senderPub = (req.headers.authorization || '').replace('Bearer ', '').trim();
@@ -2218,4 +2237,12 @@ server.on('request', async (req, res) => {
 
   res.writeHead(404, { 'Content-Type': 'text/plain' });
   res.end('Not found');
+}
+
+// One failing request must never take the relay down for everyone else.
+server.on('request', (req, res) => {
+  handleRequest(req, res).catch((err) => {
+    if (res.headersSent) { console.error('❌ request:', err?.message || err); res.destroy(); return; }
+    sendError(res, 500, 'Internal error', err, 'request');
+  });
 });

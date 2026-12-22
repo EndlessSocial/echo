@@ -47,7 +47,7 @@ export function verifyJWT(token) {
     const sigBuf   = Buffer.from(signature, 'utf8');
     if (validBuf.length !== sigBuf.length || !crypto.timingSafeEqual(validBuf, sigBuf)) return null;
     const claims = JSON.parse(Buffer.from(payload, 'base64url').toString());
-    if (claims.exp < Date.now()) return null;
+    if (!(Number.isFinite(claims.exp) && claims.exp > Date.now())) return null;
     return claims;
   } catch { return null; }
 }
@@ -65,7 +65,8 @@ export async function createSession(req, user) {
       [sessionId, user.sub, sessionData.ip, sessionData.userAgent, Date.now(), expiresAt, Date.now()]
     );
   }
-  const jwt = createJWT({ sub: user.sub, email: user.email });
+  // The profile travels in the token so a session can be restored after a relay restart.
+  const jwt = createJWT({ sub: user.sub, email: user.email, name: user.name, picture: user.picture, provider: user.provider });
   return { sessionId, jwt };
 }
 
@@ -84,6 +85,30 @@ function getBearerSessionParts(req) {
   return m ? { sid: m[1], jwt: m[2] } : null;
 }
 
+/** Reload a session the process no longer holds (restart, deploy) from its database row. */
+async function restoreSession(sid, claims) {
+  if (!db) return null;
+  try {
+    const [rows] = await db.execute(
+      `SELECT user_id, created_at, expires_at FROM sessions WHERE session_id = ? AND expires_at > ?`, [sid, Date.now()]
+    );
+    const row = rows?.[0];
+    // MySQL compares ids case-insensitively, but the token decides whose session this is.
+    // The provider is part of a voter's identity: tokens from before it was included need a new login.
+    if (!row || !claims.sub || !claims.provider || row.user_id !== claims.sub) return null;
+    const user = {
+      provider: claims.provider, sub: claims.sub, email: claims.email,
+      name: claims.name || claims.email, picture: claims.picture || null,
+    };
+    const sessionData = { user, createdAt: Number(row.created_at), expiresAt: Number(row.expires_at) };
+    sessions.set(sid, sessionData);
+    return sessionData;
+  } catch (err) {
+    console.warn('[session] restore failed:', err.message);
+    return null;
+  }
+}
+
 export async function getSecureSession(req) {
   // Cookies from third-party pages are ignored (CSRF): those requests are served anonymously.
   // Covers sessions issued before the SameSite=Lax switch, which browsers still send cross-site.
@@ -94,7 +119,7 @@ export async function getSecureSession(req) {
   if (!sid || !jwt) return null;
   const claims = verifyJWT(jwt);
   if (!claims) return null;
-  const sessionData = sessions.get(sid);
+  const sessionData = sessions.get(sid) || await restoreSession(sid, claims);
   if (!sessionData) return null;
   if (sessionData.expiresAt <= Date.now()) {
     sessions.delete(sid);

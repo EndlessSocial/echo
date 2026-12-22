@@ -123,6 +123,9 @@ server.listen(PORT, () => {
   console.log(`   Cache  : ${messageCache.length} messages`);
 });
 
+// A rejected promise in one request or timer is logged, not fatal to every connected client.
+process.on('unhandledRejection', (reason) => console.error('❌ unhandled rejection:', reason?.message || reason));
+
 // ─── Graceful shutdown ─────────────────────────────────────────────────────────
 import { wss } from './config.js';
 

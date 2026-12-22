@@ -591,9 +591,10 @@ const COMMUNITY_INDEX_SOUL = process.env.COMMUNITY_INDEX_SOUL || 'v3/community-i
 // Falls back to false on any error so we never accidentally hide a community.
 async function isCommunityDark(slug) {
   if (!slug || !dbConnected) return false;
-  // Communities are stored under both v2 and v3 prefixes depending on client
-  // version — check both. The slug is used as the Gun key under communities/.
+  // Communities are stored under the active namespace, or under v3/v2 for older
+  // clients — check them all. The slug is used as the Gun key under communities/.
   const patterns = [
+    `${NAMESPACE}/communities/${slug}`,
     `v3/communities/${slug}`,
     `v2/communities/${slug}`,
     `communities/${slug}`,
@@ -659,7 +660,8 @@ function wireMySQL(gun) {
   gun.on('get', async function(msg) {
     this.to.next(msg);
     const soul = msg?.get?.['#'];
-    if (!soul || !dbConnected || isEphemeral(soul)) return;
+    // Gun also allows a match object here; only a plain soul has a MySQL row.
+    if (!soul || typeof soul !== 'string' || !dbConnected || isEphemeral(soul)) return;
 
     let conn;
     try {
@@ -737,6 +739,7 @@ const nearbyFirewall = createNearbyFirewall({
 const contentFirewall = createContentFirewall({
   nearby: nearbyFirewall,
   mode: process.env.CONTENT_FIREWALL_MODE === 'log' ? 'log' : 'enforce',
+  isBlocked: (soul, node) => moderation.isBlockedNode(soul, node),
   limits: {
     perMinute: Number(process.env.CONTENT_CREATE_PER_MIN) || 6,
     perHour:   Number(process.env.CONTENT_CREATE_PER_HOUR) || 60,
@@ -846,6 +849,15 @@ moderation.setGun(gun);
 moderation.registerRoutes(app, requireSecret);
 registerCategoriseRoutes(app, requireSecret, db, gun);
 
+// The HTTP write routes apply the same moderation gate as Gun puts.
+async function blockedByModeration(soul, data) {
+  if (moderation.isBlockedNode(soul, data)) return true;
+  for (const [field, value] of Object.entries(data && typeof data === 'object' ? data : {})) {
+    if (await moderation.checkWrite(soul, field, value)) return true;
+  }
+  return false;
+}
+
 // ─── Vote Receipt ─────────────────────────────────────────────────────────────
 // POST /db/vote-receipt
 // Called by relay-server after recording a vote block. Extends the receipt with
@@ -897,6 +909,8 @@ app.post('/db/create-poll', async (req, res) => {
   if (!sanitizeSoul(soul))    return res.status(400).json({ error: 'invalid soul format' });
   if (!dbConnected)           return res.status(503).json({ error: 'db not connected' });
 
+  if (await blockedByModeration(soul, data)) return res.status(422).json({ error: 'content blocked by moderation' });
+
   try {
     const derive       = await getNostrDeriver();
     const nostrEventId = await derive(data).catch(() => null);
@@ -944,6 +958,8 @@ app.post('/db/create-post', async (req, res) => {
   if (!sanitizeSoul(soul))    return res.status(400).json({ error: 'invalid soul format' });
   if (!dbConnected)           return res.status(503).json({ error: 'db not connected' });
 
+  if (await blockedByModeration(soul, data)) return res.status(422).json({ error: 'content blocked by moderation' });
+
   try {
     const derive       = await getNostrDeriver();
     const nostrEventId = await derive(data).catch(() => null);
@@ -981,6 +997,8 @@ app.post('/db/create-community', async (req, res) => {
   if (!soul || !data)         return res.status(400).json({ error: 'soul and data required' });
   if (protectedReactionSoul(soul)) return res.status(422).json({ error: 'USE_SIGNED_ENGAGEMENT_API' });
   if (!sanitizeSoul(soul))    return res.status(400).json({ error: 'invalid soul format' });
+
+  if (await blockedByModeration(soul, data)) return res.status(422).json({ error: 'content blocked by moderation' });
 
   try {
     const communityData = sanitiseDataObject({
@@ -1095,6 +1113,8 @@ app.post('/db/write', async (req, res) => {
   if (!sanitizeSoul(soul))         return res.status(400).json({ error: 'invalid soul format' });
   if (!dbConnected)                return res.status(503).json({ error: 'db not connected' });
 
+  if (await blockedByModeration(soul, data)) return res.status(422).json({ error: 'content blocked by moderation' });
+
   const sanitised = sanitiseDataObject(data);
   try {
     // Dark community guard: if this write is targeting the community index,
@@ -1165,7 +1185,8 @@ app.get('/db/search', async (req, res) => {
     const results = rows.map(r => {
       try { return { soul: r.soul, data: JSON.parse(r.data) }; }
       catch { return { soul: r.soul, data: {} }; }
-    });
+      // Dark communities resolve by exact id (invite links) but are left out of prefix listings.
+    }).filter(r => r.data?.darkMode !== true || prefix.startsWith(r.soul));
     const resultStr = JSON.stringify({ results });
     if (resultStr.length > 1048576)
       return res.status(413).json(makeError(ErrorCodes.PAYLOAD_TOO_LARGE, 'Result set too large'));
@@ -1235,7 +1256,8 @@ app.get('/admin/reindex', (req, res) => {
 // ─── Debug & Health ───────────────────────────────────────────────────────────
 app.get('/db/votes-debug', async (req, res) => {
   const postId = req.query.postId;
-  if (!postId) return res.status(400).json({ error: 'postId required' });
+  if (!postId || typeof postId !== 'string') return res.status(400).json({ error: 'postId required' });
+  if (!dbConnected) return res.status(503).json({ error: 'db not connected' });
   try {
     const escaped = postId.replace(/[%_\\]/g, '\\$&');
     const [rows] = await db.execute(
@@ -1247,7 +1269,8 @@ app.get('/db/votes-debug', async (req, res) => {
       rows:  rows.map(r => ({ soul: r.soul, data: JSON.parse(r.data), updated_at: r.updated_at })),
     });
   } catch (err) {
-    res.status(500).json({ error: err.message });
+    console.error('❌ /db/votes-debug error:', err.message);
+    res.status(500).json({ error: 'Internal error' });
   }
 });
 
@@ -1313,4 +1336,5 @@ process.on('SIGINT', async () => {
 });
 
 process.on('uncaughtException',  (err) => { console.error('❌', err); process.exit(1); });
-process.on('unhandledRejection', (r)   => { console.error('❌', r);   process.exit(1); });
+// A rejected promise belongs to one frame or request; it must not disconnect everyone.
+process.on('unhandledRejection', (r)   => { console.error('❌ unhandled rejection:', r); });

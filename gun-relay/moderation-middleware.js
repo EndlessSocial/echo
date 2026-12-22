@@ -178,6 +178,9 @@ const SCANNABLE_FIELDS = new Set([
   'bio', 'customUsername', 'comment',
 ]);
 
+// Fields that name the key a record was written by
+const AUTHOR_KEY_FIELDS = ['_pub', 'authorId', 'authorPubkey'];
+
 export class ModerationMiddleware {
   constructor(db) {
     this.db = db;
@@ -215,6 +218,23 @@ export class ModerationMiddleware {
     }
   }
 
+  /**
+   * Blocklist check for a whole node, used on incoming Gun frames so a removed soul or a
+   * banned author is kept out of the graph as well as out of MySQL.
+   */
+  isBlockedNode(soul, node) {
+    if (this._blockedSouls.has(soul) || this._isBlockedProfile(soul)) return true;
+    if (!node || typeof node !== 'object' || !this._blockedPubkeys.size) return false;
+    return AUTHOR_KEY_FIELDS.some(f => typeof node[f] === 'string' && this._blockedPubkeys.has(node[f]));
+  }
+
+  /** Whether the soul is a banned key's profile, in any namespace. */
+  _isBlockedProfile(soul) {
+    if (!this._blockedPubkeys.size) return false;
+    const m = /^(?:v\d+\/)?(?:users\/)?([^/]+)/.exec(soul);
+    return !!m && this._blockedPubkeys.has(m[1]);
+  }
+
   // ── Main gate: called on every Gun put ──────────────────────────────────────
   // Returns true if the write should be dropped.
   async checkWrite(soul, field, value) {
@@ -226,17 +246,15 @@ export class ModerationMiddleware {
       return true;
     }
 
-    // 2. Author pubkey banned — check _pub field and also any soul starting with the key
-    if (field === '_pub' && typeof value === 'string' && this._blockedPubkeys.has(value)) {
+    // 2. Author pubkey banned — check the author fields and also any soul starting with the key
+    if (AUTHOR_KEY_FIELDS.includes(field) && typeof value === 'string' && this._blockedPubkeys.has(value)) {
       console.warn(`[Moderation] Blocked write from banned pubkey: ${value}`);
       return true;
     }
     // Also block if the soul itself is keyed by a banned pubkey (user profile nodes)
-    for (const pk of this._blockedPubkeys) {
-      if (soul.startsWith(`users/${pk}`) || soul === pk) {
-        console.warn(`[Moderation] Blocked profile write for banned pubkey: ${pk}`);
-        return true;
-      }
+    if (this._isBlockedProfile(soul)) {
+      console.warn(`[Moderation] Blocked profile write for banned pubkey: ${soul}`);
+      return true;
     }
 
     // ── Option B: Image hash checks ───────────────────────────────────────────
@@ -344,7 +362,8 @@ export class ModerationMiddleware {
         );
         res.json({ items: rows, total, limit, offset });
       } catch (err) {
-        res.status(500).json({ error: err.message, stack: err.stack, sql: err.sql });
+        console.error('[Moderation] queue error:', err.message);
+        res.status(500).json({ error: 'Internal error' });
       }
     });
 

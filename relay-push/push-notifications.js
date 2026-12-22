@@ -49,6 +49,31 @@ const MAX_CLOCK_SKEW_MS = 5 * 60 * 1000;
 
 const HEX64 = /^[0-9a-f]{64}$/;
 
+const PLATFORMS = new Set(['android', 'ios', 'web']);
+/** A person rarely has more devices than this; the least recently refreshed one makes room. */
+const MAX_DEVICES_PER_USER = 10;
+const MAX_DEVICES_TOTAL    = 50_000;
+/** The app refreshes its registration regularly, so a record this old is a dead install. */
+const DEVICE_TTL_MS = 90 * 24 * 60 * 60 * 1000;
+const SAVE_DELAY_MS = 1000;
+/** Pushes one recipient can receive per minute, and recipients being pushed to at once. */
+const MAX_PUSHES_PER_MINUTE = 30;
+const MAX_CONCURRENT_PUSHES = 50;
+const MAX_SENDER_NAME_LEN   = 100;
+
+/**
+ * Client address for rate limiting. Behind a proxy on this host every socket is loopback, so
+ * the X-Real-IP the proxy sets is used; from any other peer that header is just client input.
+ */
+function clientIp(req) {
+  const peer = String(req.socket?.remoteAddress || '');
+  if (peer === '::1' || /^(::ffff:)?127\./.test(peer)) {
+    const real = req.headers?.['x-real-ip'];
+    if (typeof real === 'string' && real.trim()) return real.trim();
+  }
+  return req.ip || peer || 'unknown';
+}
+
 function base64url(input) {
   return Buffer.from(input).toString('base64')
     .replace(/\+/g, '-').replace(/\//g, '_').replace(/=+$/, '');
@@ -117,10 +142,14 @@ class TokenStore {
   constructor(filePath) {
     this.filePath = filePath;
     this.devices  = new Map();
+    this.saveTimer = null;
+    this.lastWriteAt = 0;
     this.load();
   }
 
   load() {
+    // `mode` in flush() only applies to new files, so tighten one that already exists.
+    try { fs.chmodSync(this.filePath, 0o600); } catch { /* no file yet */ }
     try {
       const raw = fs.readFileSync(this.filePath, 'utf8');
       const obj = JSON.parse(raw);
@@ -132,10 +161,21 @@ class TokenStore {
     } catch { /* first run — no file yet */ }
   }
 
+  /** Writes at once, unless it just did: then the burst is coalesced into one later write. */
   save() {
+    if (this.saveTimer) return;
+    if (Date.now() - this.lastWriteAt >= SAVE_DELAY_MS) { this.flush(); return; }
+    this.saveTimer = setTimeout(() => this.flush(), SAVE_DELAY_MS);
+    this.saveTimer.unref?.();
+  }
+
+  flush() {
+    clearTimeout(this.saveTimer);
+    this.saveTimer = null;
+    this.lastWriteAt = Date.now();
     try {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
-      fs.writeFileSync(this.filePath, JSON.stringify(Object.fromEntries(this.devices), null, 2));
+      fs.writeFileSync(this.filePath, JSON.stringify(Object.fromEntries(this.devices)), { mode: 0o600 });
     } catch (err) {
       console.warn('[Push] Could not persist token store:', err.message);
     }
@@ -143,9 +183,33 @@ class TokenStore {
 
   static key(userId, deviceId) { return `${userId}:${deviceId}`; }
 
+  /** @returns {boolean} false when the store is full */
   register({ deviceId, userId, token, platform }) {
-    this.devices.set(TokenStore.key(userId, deviceId), { userId, token, platform: platform || 'android', updatedAt: Date.now() });
+    const key  = TokenStore.key(userId, deviceId);
+    const mine = [];
+    for (const [k, rec] of this.devices) {
+      if (rec.userId !== userId || k === key) continue;
+      // One token is one install: a new deviceId for it replaces the old record.
+      if (rec.token === token) this.devices.delete(k); else mine.push([k, rec.updatedAt || 0]);
+    }
+    mine.sort((a, b) => a[1] - b[1]);
+    while (mine.length >= MAX_DEVICES_PER_USER) this.devices.delete(mine.shift()[0]);
+
+    if (!this.devices.has(key) && this.devices.size >= MAX_DEVICES_TOTAL) {
+      this.pruneExpired();
+      if (this.devices.size >= MAX_DEVICES_TOTAL) return false;
+    }
+    this.devices.set(key, {
+      userId, token, platform: PLATFORMS.has(platform) ? platform : 'android', updatedAt: Date.now(),
+    });
     this.save();
+    return true;
+  }
+
+  pruneExpired(now = Date.now()) {
+    for (const [key, rec] of this.devices) {
+      if (now - (rec.updatedAt || 0) > DEVICE_TTL_MS) this.devices.delete(key);
+    }
   }
 
   /** Only the identity that registered a device may remove it. */
@@ -153,7 +217,7 @@ class TokenStore {
     const key = TokenStore.key(userId, deviceId);
     if (!this.devices.has(key)) return false;
     this.devices.delete(key);
-    this.save();
+    this.flush(); // an opt-out must not be lost to a crash
     return true;
   }
 
@@ -167,9 +231,9 @@ class TokenStore {
   }
 
   tokensFor(userId) {
-    const out = [];
-    for (const rec of this.devices.values()) if (rec.userId === userId) out.push(rec.token);
-    return out;
+    const out = new Set();
+    for (const rec of this.devices.values()) if (rec.userId === userId) out.add(rec.token);
+    return [...out].slice(0, MAX_DEVICES_PER_USER);
   }
 }
 
@@ -242,7 +306,10 @@ class FcmSender {
     if (res.ok) return 'ok';
     // 404 UNREGISTERED / 403 on the token means it is dead.
     if (res.status === 404 || res.status === 403) return 'stale';
-    console.warn('[Push] FCM send failed:', res.status, await res.text());
+    const detail = await res.text();
+    // A 400 that names the token means it never was, or no longer is, a valid one.
+    if (res.status === 400 && /UNREGISTERED|"field":\s*"message\.token"|not a valid FCM registration token/.test(detail)) return 'stale';
+    console.warn('[Push] FCM send failed:', res.status, detail.slice(0, 500));
     return 'error';
   }
 }
@@ -274,6 +341,11 @@ function attachPush(app, opts = {}) {
   const store   = new TokenStore(tokenStorePath);
   const replay  = new ReplayGuard(MAX_CLOCK_SKEW_MS);
   const limiter = new RateLimiter(20, 60_000);
+  const pushBudget = new RateLimiter(MAX_PUSHES_PER_MINUTE, 60_000);
+  let activePushes = 0;
+
+  // Debounced writes must still reach the disk when the relay stops.
+  process.once('exit', () => { if (store.saveTimer) store.flush(); });
 
   let sender = null;
   try {
@@ -326,8 +398,7 @@ function attachPush(app, opts = {}) {
   }
 
   function guard(req, res) {
-    const ip = req.ip || req.socket?.remoteAddress || 'unknown';
-    if (!limiter.allow(ip)) {
+    if (!limiter.allow(clientIp(req))) {
       res.status(429).json({ error: 'too many registrations' });
       return false;
     }
@@ -341,7 +412,9 @@ function attachPush(app, opts = {}) {
     if (!auth.ok) return res.status(auth.status).json({ error: auth.error });
 
     const { userId, token, deviceId, platform } = auth.body;
-    store.register({ userId, token, deviceId, platform });
+    if (!store.register({ userId, token, deviceId, platform })) {
+      return res.status(503).json({ error: 'registration is full, try again later' });
+    }
     res.json({ ok: true });
   });
 
@@ -391,25 +464,35 @@ function attachPush(app, opts = {}) {
       return;
     }
 
+    // Notifications for one conversation replace each other on the device, so skipping some of a
+    // burst loses nothing the user would have seen.
+    if (activePushes >= MAX_CONCURRENT_PUSHES || !pushBudget.allow(toUserId)) return;
+
+    const name = String(senderName || '').slice(0, MAX_SENDER_NAME_LEN);
     const payload = {
-      title: senderName || 'New message',
+      title: name || 'New message',
       body:  'Sent you a message',
       data:  {
         fromUserId,
-        senderName: senderName || '',
+        senderName: name,
         path: `/chat/${encodeURIComponent(fromUserId)}`,
       },
     };
 
     let delivered = false;
-    for (const token of tokens) {
-      try {
-        const result = await sender.send(token, payload);
-        if (result === 'ok') delivered = true;
-        if (result === 'stale') store.removeToken(token);
-      } catch (err) {
-        console.warn('[Push] send error:', err.message);
+    activePushes += 1;
+    try {
+      for (const token of tokens) {
+        try {
+          const result = await sender.send(token, payload);
+          if (result === 'ok') delivered = true;
+          if (result === 'stale') store.removeToken(token);
+        } catch (err) {
+          console.warn('[Push] send error:', err.message);
+        }
       }
+    } finally {
+      activePushes -= 1;
     }
 
     // Every token was dead or errored, so the user was not actually reached.
@@ -441,6 +524,6 @@ function express_json() {
 }
 
 module.exports = {
-  attachPush, TokenStore, FcmSender,
+  attachPush, TokenStore, FcmSender, clientIp,
   registerMessage, unregisterMessage, verifyRawSchnorr,
 };

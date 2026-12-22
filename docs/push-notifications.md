@@ -128,7 +128,11 @@ the relay is explicitly untrusted. So registration is self-authenticating:
   device, which would silence them.
 - `ts` must be within 5 minutes and each signature is accepted once, so a
   captured request cannot be replayed. Registrations are rate-limited to 20 per
-  IP per minute.
+  IP per minute. When the relay sits behind a proxy on the same host, that proxy
+  must set `X-Real-IP`; without it all clients share one budget.
+- An identity keeps its 10 most recently refreshed devices, and a device that
+  has not refreshed for 90 days is dropped when space is needed. One recipient
+  gets at most 30 pushes per minute.
 
 Unregister is signed the same way (`interpoll-push-unregister-1:…`) and only
 removes a device whose stored `userId` matches the signer.
@@ -158,23 +162,29 @@ With no `RESEND_API_KEY` the module logs `[Email] No RESEND_API_KEY — email
 fallback disabled` and everything else carries on unchanged. To disable it
 even when a key is present, pass `email: false` to `attachPush`.
 
-It adds three routes:
+It adds these routes:
 
 | Route | Purpose |
 |-------|---------|
 | `POST /api/push/email/register` | Bind an address to an identity (signed, as below) |
 | `POST /api/push/email/unregister` | Unbind it |
-| `GET /api/push/email/unsubscribe?token=…` | One-click opt-out for the *recipient* of an unwanted mail — no identity key needed, the HMAC'd token in the link is the authority |
+| `GET`/`POST /api/push/email/confirm?token=…` | Page linked from the confirmation mail; its button (`POST`) activates the address |
+| `GET`/`POST /api/push/email/unsubscribe?token=…` | Opt-out for the *recipient* of an unwanted mail — no identity key needed, the random id in the link is the authority. `POST` also serves the mail client's one-click button. The address is unbound from every identity and never mailed again |
 
 Registration is authenticated exactly like the FCM endpoints: the client signs
 `interpoll-email-register-1:<userId>:<email>:<ts>` with the identity key, and
 the relay verifies it against `userId`. Same 5-minute freshness window, same
 replay guard, same per-IP limiter.
 
+The address stays inactive (`{ ok: true, pending: true }`) until its owner opens
+the confirmation mail and presses the button. At most 3 confirmation mails and
+20 notification mails go to one address per day, and up to 5 identities can
+share it.
+
 **When it fires.** `push.notifyChatMessage` mails the recipient only if the
 user is not online *and* the FCM path delivered nothing — no tokens on file,
 or every token came back dead. At most one mail per recipient per cooldown
-window however many messages arrive.
+window however many messages arrive, counted per address.
 
 **What the mail contains.** "You have a new message on Echo", a link to
 the app, and the unsubscribe link. Not the message text (the relay cannot read

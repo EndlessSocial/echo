@@ -169,13 +169,18 @@ export function savePollPolicyRegistrySync() {
 // ─── Message cache ────────────────────────────────────────────────────────────
 const MAX_CACHED_MESSAGES = 500;
 const CACHEABLE_MESSAGE_TYPES = new Set(['new-poll', 'new-event', 'new-post']);
+// The cache only bridges the gap until a new client has loaded the feed over HTTP, so old and
+// oversized entries are left to the feed.
+const MESSAGE_CACHE_TTL_MS = Number(process.env.MESSAGE_CACHE_TTL_MS) || 7 * 24 * 60 * 60 * 1000;
+const MAX_CACHED_MESSAGE_CHARS = 65_536;
 export let messageCache = [];
 try {
   if (fs.existsSync(MESSAGE_CACHE_FILE)) {
     const raw = JSON.parse(fs.readFileSync(MESSAGE_CACHE_FILE, 'utf8'));
     messageCache = raw.filter(m => {
       const t = typeof m?.type === 'string' ? m.type : '';
-      return CACHEABLE_MESSAGE_TYPES.has(t) && !m._flagged && !m.data?._flagged;
+      return CACHEABLE_MESSAGE_TYPES.has(t) && !m._flagged && !m.data?._flagged
+        && Number(m._cachedAt) > Date.now() - MESSAGE_CACHE_TTL_MS;
     });
   }
 } catch { messageCache = []; }
@@ -184,8 +189,23 @@ export function cacheMessage(msg) {
   if (!msg?.type || msg._flagged || msg.data?._flagged) return;
   const t = typeof msg.type === 'string' ? msg.type : '';
   if (!CACHEABLE_MESSAGE_TYPES.has(t)) return;
+  if (JSON.stringify(msg).length > MAX_CACHED_MESSAGE_CHARS) return;
   messageCache.push({ ...msg, _cachedAt: Date.now() });
   while (messageCache.length > MAX_CACHED_MESSAGES) messageCache.shift();
+}
+
+/** Cached messages still within their TTL. Entries are in time order, so expired ones lead. */
+export function liveCachedMessages(now = Date.now()) {
+  while (messageCache.length && !(messageCache[0]._cachedAt > now - MESSAGE_CACHE_TTL_MS)) messageCache.shift();
+  return messageCache;
+}
+
+/** Drop everything naming a removed post or poll, so new clients are not sent it again. */
+export function purgeCachedContent(contentId) {
+  if (typeof contentId !== 'string' || contentId.length < 8) return;
+  for (let i = messageCache.length - 1; i >= 0; i--) {
+    if (JSON.stringify(messageCache[i]).includes(contentId)) messageCache.splice(i, 1);
+  }
 }
 
 export function saveMessageCache() {

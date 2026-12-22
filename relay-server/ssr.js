@@ -145,7 +145,7 @@ export async function generateSitemap() {
         const d = JSON.parse(row.data);
         if (!d?.id || !d?.displayName) continue;
         const lastmod = d.createdAt ? new Date(d.createdAt).toISOString().split('T')[0] : now;
-        xml += `  <url><loc>${DOMAIN}/community/${d.id}</loc><lastmod>${lastmod}</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>\n`;
+        xml += `  <url><loc>${DOMAIN}/community/${encodeURIComponent(d.id)}</loc><lastmod>${lastmod}</lastmod><changefreq>daily</changefreq><priority>0.8</priority></url>\n`;
       } catch {}
     }
 
@@ -157,7 +157,7 @@ export async function generateSitemap() {
         if (!d?.id || !d?.title || !d?.communityId || seenPosts.has(d.id)) continue;
         seenPosts.add(d.id);
         const lastmod = d.createdAt ? new Date(d.createdAt).toISOString().split('T')[0] : now;
-        xml += `  <url><loc>${DOMAIN}/community/${d.communityId}/post/${d.id}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>\n`;
+        xml += `  <url><loc>${DOMAIN}/community/${encodeURIComponent(d.communityId)}/post/${encodeURIComponent(d.id)}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>\n`;
       } catch {}
     }
 
@@ -175,7 +175,7 @@ export async function generateSitemap() {
         if (!d?.id || !d?.question || !d?.communityId || d?.isPrivate || seenPolls.has(d.id)) continue;
         seenPolls.add(d.id);
         const lastmod = d.createdAt ? new Date(d.createdAt).toISOString().split('T')[0] : now;
-        xml += `  <url><loc>${DOMAIN}/community/${d.communityId}/poll/${d.id}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>\n`;
+        xml += `  <url><loc>${DOMAIN}/community/${encodeURIComponent(d.communityId)}/poll/${encodeURIComponent(d.id)}</loc><lastmod>${lastmod}</lastmod><changefreq>weekly</changefreq><priority>0.7</priority></url>\n`;
       } catch {}
     }
 

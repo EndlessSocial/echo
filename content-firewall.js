@@ -10,6 +10,9 @@
 // pass, so legacy unstamped content keeps working. "Holds" means a durable row
 // with createdAt — a bare metadata node cannot be used to smuggle content in.
 //
+// Every put is also refused when it touches something on the moderation blocklist, or carries a
+// write state far ahead of the relay clock (Gun would hold such a write in memory until then).
+//
 // Rejected puts are dropped and answered with a Gun error ack, so the client
 // sees a failed write instead of a silent timeout.
 
@@ -20,6 +23,14 @@ const KIND = { posts: 'post', comments: 'comment', polls: 'poll' };
 
 const DEFAULT_LIMITS = { perMinute: 6, perHour: 60 };
 const KNOWN_CAP = 100_000;
+// Generous on purpose: device clocks that are hours off keep working.
+const MAX_STATE_AHEAD_MS = 24 * 60 * 60 * 1000;
+
+function stateTooFarAhead(node, t) {
+  const states = node && typeof node === 'object' ? node._?.['>'] : null;
+  if (!states || typeof states !== 'object') return false;
+  return Object.values(states).some(s => Number(s) > t + MAX_STATE_AHEAD_MS);
+}
 
 /** Parse a content soul into { kind, id }, or null for anything else. */
 export function classifySoul(soul) {
@@ -31,6 +42,7 @@ export function classifySoul(soul) {
  * @param {object} opts
  * @param {(soul: string) => Promise<boolean>} opts.soulExists  true if the durable store (MySQL)
  *   holds this soul as real content (a row with createdAt)
+ * @param {(soul: string, node: object) => boolean} [opts.isBlocked]  moderation blocklist check
  * @param {'enforce'|'log'} [opts.mode]
  * @param {{perMinute:number, perHour:number}} [opts.limits]
  * @param {() => number} [opts.now]
@@ -39,6 +51,7 @@ export function classifySoul(soul) {
 export function createContentFirewall(opts) {
   const {
     soulExists,
+    isBlocked = () => false,
     mode = 'enforce',
     limits = DEFAULT_LIMITS,
     now = () => Date.now(),
@@ -83,6 +96,8 @@ export function createContentFirewall(opts) {
    * error code.
    */
   async function checkNode(soul, node, ip) {
+    if (isBlocked(soul, node)) return 'blocked';
+    if (stateTooFarAhead(node, now())) return 'state-too-far-ahead';
     const content = classifySoul(soul);
     if (!content || !node || typeof node !== 'object' || known.has(soul)) return null;
 
@@ -111,35 +126,44 @@ export function createContentFirewall(opts) {
   /**
    * Filter one raw WebSocket frame.
    * @returns {Promise<{ raw: string|null, rejected: Array<{ id: string, err: string }> }>}
-   *   raw is the frame to pass on (unchanged when nothing was rejected, null
-   *   when every message in it was dropped).
+   *   raw is the frame to pass on (null when every message in it was dropped).
+   *   A frame holding a put is passed on re-serialised, so Gun reads exactly
+   *   what was checked here.
    */
   async function filterFrame(raw, ip) {
     const text = typeof raw === 'string' ? raw : raw?.toString?.();
-    if (typeof text !== 'string' || !text.includes('"put"')) return { raw, rejected: [] };
+    // Cheap skip for frames that cannot hold a put, whichever way the key is spelled in JSON.
+    if (typeof text !== 'string' || (!text.includes('put') && !text.includes('\\u'))) return { raw, rejected: [] };
     let parsed;
-    try { parsed = JSON.parse(text); } catch { return { raw, rejected: [] }; }
+    try { parsed = JSON.parse(text); } catch { return mode === 'enforce' ? { raw: null, rejected: [] } : { raw, rejected: [] }; }
     const list = Array.isArray(parsed) ? parsed : [parsed];
 
     const rejected = [];
     const kept = [];
+    let hasPut = false;
+    let dropped = false;
     for (const msg of list) {
+      // Gun batches are arrays of message objects; nothing else in one is a message.
+      if (mode === 'enforce' && (!msg || typeof msg !== 'object' || Array.isArray(msg))) { dropped = true; continue; }
       const put = msg && typeof msg === 'object' ? msg.put : null;
       if (!put || typeof put !== 'object') { kept.push(msg); continue; }
+      hasPut = true;
       let err = null;
-      for (const soul of Object.keys(put)) {
-        err = await checkNode(soul, put[soul], ip);
-        if (!err && nearby) err = await nearby.checkNode(soul, put[soul], ip);
-        if (err) break;
-      }
+      try {
+        for (const soul of Object.keys(put)) {
+          err = await checkNode(soul, put[soul], ip);
+          if (!err && nearby) err = await nearby.checkNode(soul, put[soul], ip);
+          if (err) break;
+        }
+      } catch { err = 'invalid-put'; }
       if (!err) { kept.push(msg); continue; }
-      const firstSoul = Object.keys(put).find(s => classifySoul(s) || /(^|\/)nearby(\/|$)/.test(s)) || '?';
+      const firstSoul = Object.keys(put).find(s => classifySoul(s) || /(^|\/)nearby(\/|$)/.test(s)) || Object.keys(put)[0] || '?';
       log(`[content-firewall] ${mode === 'enforce' ? 'rejected' : 'would reject'} ${firstSoul} from ${ip}: ${err}`);
       if (mode === 'enforce') rejected.push({ id: msg['#'], err });
       else kept.push(msg);
     }
 
-    if (!rejected.length) return { raw, rejected };
+    if (!hasPut && !dropped) return { raw, rejected };
     if (!kept.length) return { raw: null, rejected };
     return { raw: JSON.stringify(Array.isArray(parsed) ? kept : kept[0]), rejected };
   }
@@ -184,7 +208,7 @@ export function installContentFirewall(ws, req, firewall) {
         }
         if (raw !== null) emit('message', raw, ...args.slice(1));
       })
-      .catch(() => { emit('message', ...args); }); // never wedge the socket
+      .catch((err) => { console.error('[content-firewall] frame failed:', err?.message || err); }); // never wedge the socket
     return true;
   };
 }

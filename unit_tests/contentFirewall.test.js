@@ -144,6 +144,27 @@ describe('content firewall', () => {
     expect(logs[0]).toMatch(/would reject/);
   });
 
+  it('checks a put however its frame is encoded', async () => {
+    const plain = frame('v5/posts/post-enc', { title: 'x', createdAt: NOW });
+    const escaped = plain.replace('"put"', '"\\u0070ut"');
+    expect(escaped).not.toBe(plain);
+    const out = await firewall().filterFrame(escaped, 'ip');
+    expect(out.raw).toBeNull();
+    expect(out.rejected[0].err).toBe('content-pow-required');
+    // Only message objects belong in a batch.
+    expect((await firewall().filterFrame(JSON.stringify([plain]), 'ip')).raw).toBeNull();
+    expect((await firewall().filterFrame(JSON.stringify([[JSON.parse(plain)]]), 'ip')).raw).toBeNull();
+    expect((await firewall().filterFrame(plain.slice(0, -1), 'ip')).raw).toBeNull();
+  });
+
+  it('refuses blocklisted nodes and write states far ahead of the clock', async () => {
+    const fw = firewall(new Set(), { isBlocked: (soul) => soul === 'v5/users/banned' });
+    expect((await fw.filterFrame(frame('v5/users/banned', { bio: 'x' }), 'ip')).rejected[0].err).toBe('blocked');
+    const at = (state) => JSON.stringify({ '#': 's', put: { 'v5/users/u': { _: { '#': 'v5/users/u', '>': { bio: state } }, bio: 'x' } } });
+    expect((await fw.filterFrame(at(NOW + 12 * 3_600_000), 'ip')).rejected).toEqual([]);
+    expect((await fw.filterFrame(at(NOW + 48 * 3_600_000), 'ip')).rejected[0].err).toBe('state-too-far-ahead');
+  });
+
   it('installContentFirewall filters messages before other listeners and error-acks rejects', async () => {
     const ws = new EventEmitter();
     ws.readyState = 1;

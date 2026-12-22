@@ -26,11 +26,11 @@
  *     cannot read it — nor the sender's display name, which would leak the
  *     social graph to Resend. The mail says only "you have a new message".
  *
- * Addresses are NOT verified on registration. The abuse ceiling is low (an
- * attacker can only point their own identity at someone else's inbox, and
- * the per-recipient cooldown caps the volume at a few mails an hour), but
- * every mail carries a signed one-click unsubscribe link so a victim can cut
- * it off without an account. Add a confirm-link flow if you need more.
+ * An address is used only after its owner confirms it through a link mailed to
+ * it. Cooldowns and daily caps are kept per address, not per identity, so many
+ * identities naming one address share a single budget. Every mail carries an
+ * unsubscribe link holding a random id (never the identity key); using it
+ * unbinds the address everywhere and stops all further mail to it.
  */
 
 'use strict';
@@ -48,26 +48,49 @@ const DEFAULT_COOLDOWN_MS = 15 * 60 * 1000;
 const EMAIL_RE = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
 const MAX_EMAIL_LEN = 254;
 
-/** Persisted map: userId -> { email, updatedAt, lastSentAt }. */
+/** Hard ceilings per address, whatever the identities bound to it do. */
+const DAY_MS = 24 * 60 * 60 * 1000;
+const MAX_MAILS_PER_DAY         = 20;
+const MAX_CONFIRM_MAILS_PER_DAY = 3;
+const MAX_CONFIRM_MAILS_PER_HOUR_TOTAL = 100;
+const MAX_USERS_PER_ADDRESS     = 5;
+const MAX_USERS_TOTAL           = 50_000;
+/** An unconfirmed address is forgotten after this long. */
+const CONFIRM_TTL_MS = DAY_MS;
+
+const ID_RE = /^[0-9a-f]{32}$/;
+const newId = () => crypto.randomBytes(16).toString('hex');
+
+/** Budget and opt-out key: spellings that reach the same mailbox count as one address. */
+function normalise(email) {
+  const clean = email.trim().toLowerCase();
+  const at = clean.lastIndexOf('@');
+  let local = clean.slice(0, at).replace(/\+.*$/, '');
+  const domain = clean.slice(at + 1);
+  if (domain === 'gmail.com' || domain === 'googlemail.com') local = local.replace(/\./g, '');
+  return `${local}@${domain}`;
+}
+
+/**
+ * Persisted store.
+ *   users:     userId  -> { email, confirmed, confirmId, updatedAt }
+ *   addresses: address -> { unsubscribeId, lastSentAt, sent: [ts], confirms: [ts], suppressed }
+ */
 class EmailStore {
   constructor(filePath) {
-    this.filePath = filePath;
-    this.users    = new Map();
-    this.secret   = '';
+    this.filePath  = filePath;
+    this.users     = new Map();
+    this.addresses = new Map();
     this.load();
-    if (!this.secret) {
-      // Persisted rather than per-boot so unsubscribe links in already-sent
-      // mail keep working across relay restarts.
-      this.secret = crypto.randomBytes(32).toString('hex');
-      this.save();
-    }
   }
 
   load() {
+    // `mode` in save() only applies to new files, so tighten one that already exists.
+    try { fs.chmodSync(this.filePath, 0o600); } catch { /* no file yet */ }
     try {
       const obj = JSON.parse(fs.readFileSync(this.filePath, 'utf8'));
-      this.secret = typeof obj.secret === 'string' ? obj.secret : '';
       for (const [userId, rec] of Object.entries(obj.users || {})) this.users.set(userId, rec);
+      for (const [address, rec] of Object.entries(obj.addresses || {})) this.addresses.set(address, rec);
     } catch { /* first run — no file yet */ }
   }
 
@@ -76,7 +99,7 @@ class EmailStore {
       fs.mkdirSync(path.dirname(this.filePath), { recursive: true });
       fs.writeFileSync(
         this.filePath,
-        JSON.stringify({ secret: this.secret, users: Object.fromEntries(this.users) }, null, 2),
+        JSON.stringify({ users: Object.fromEntries(this.users), addresses: Object.fromEntries(this.addresses) }, null, 2),
         { mode: 0o600 },
       );
     } catch (err) {
@@ -84,16 +107,51 @@ class EmailStore {
     }
   }
 
-  register(userId, email) {
+  /** Forget unconfirmed bindings past their time and addresses nobody uses any more. */
+  prune(now = Date.now()) {
+    const used = new Set();
+    for (const [userId, rec] of this.users) {
+      if (!rec.confirmed && now - (rec.updatedAt || 0) > CONFIRM_TTL_MS) this.users.delete(userId);
+      else used.add(normalise(rec.email));
+    }
+    for (const [address, rec] of this.addresses) {
+      const last = Math.max(rec.lastSentAt || 0, ...(rec.sent || []), ...(rec.confirms || []));
+      if (!used.has(address) && !rec.suppressed && now - last > DAY_MS) this.addresses.delete(address);
+    }
+  }
+
+  address(email) {
+    const key = normalise(email);
+    let rec = this.addresses.get(key);
+    if (!rec) {
+      rec = { unsubscribeId: newId(), lastSentAt: 0, sent: [], confirms: [], suppressed: false };
+      this.addresses.set(key, rec);
+    }
+    return rec;
+  }
+
+  /**
+   * Bind an address to an identity, pending confirmation.
+   * @returns {'confirmed'|'pending'|'suppressed'|'full'}
+   */
+  register(userId, email, now = Date.now()) {
+    this.prune(now);
+    const key  = normalise(email);
     const prev = this.users.get(userId);
-    this.users.set(userId, {
-      email,
-      updatedAt:  Date.now(),
-      // Changing address clears the cooldown; re-registering the same one does not,
-      // so a re-register loop cannot be used to bypass the rate limit.
-      lastSentAt: prev && prev.email === email ? prev.lastSentAt || 0 : 0,
-    });
+    if (this.addresses.get(key)?.suppressed) return 'suppressed';
+    if (prev && normalise(prev.email) === key) return prev.confirmed ? 'confirmed' : 'pending';
+    if (!prev && this.users.size >= MAX_USERS_TOTAL) return 'full';
+
+    const sharing = [...this.users].filter(([id, rec]) => id !== userId && normalise(rec.email) === key);
+    if (sharing.length >= MAX_USERS_PER_ADDRESS) {
+      const oldest = sharing.filter(([, rec]) => !rec.confirmed).sort((x, y) => x[1].updatedAt - y[1].updatedAt)[0];
+      if (!oldest) return 'full';
+      this.users.delete(oldest[0]);
+    }
+    this.address(email);
+    this.users.set(userId, { email: email.trim(), confirmed: false, confirmId: newId(), updatedAt: now });
     this.save();
+    return 'pending';
   }
 
   unregister(userId) {
@@ -102,39 +160,71 @@ class EmailStore {
     return true;
   }
 
+  /** The confirmed address for an identity, or ''. */
   emailFor(userId) {
     const rec = this.users.get(userId);
-    return rec ? rec.email : '';
+    return rec && rec.confirmed === true ? rec.email : '';
   }
 
-  /** @returns {boolean} true if a mail may go out now (and records the send). */
-  claimSendSlot(userId, cooldownMs) {
-    const rec = this.users.get(userId);
+  findConfirm(confirmId, now = Date.now()) {
+    if (typeof confirmId !== 'string' || !ID_RE.test(confirmId)) return '';
+    for (const [userId, rec] of this.users) {
+      if (rec.confirmId === confirmId && now - (rec.updatedAt || 0) <= CONFIRM_TTL_MS) return userId;
+    }
+    return '';
+  }
+
+  /** @returns {boolean} true if the id matched a pending binding, which is now active */
+  confirm(confirmId, now = Date.now()) {
+    const rec = this.users.get(this.findConfirm(confirmId, now));
     if (!rec) return false;
-    const now = Date.now();
-    if (rec.lastSentAt && now - rec.lastSentAt < cooldownMs) return false;
-    rec.lastSentAt = now;
+    rec.confirmed = true;
+    delete rec.confirmId;
     this.save();
     return true;
   }
 
-  /** Signed so an unsubscribe link cannot be forged for an arbitrary identity. */
-  unsubscribeToken(userId) {
-    const mac = crypto.createHmac('sha256', this.secret).update(userId).digest('hex').slice(0, 32);
-    return `${userId}.${mac}`;
+  /** @returns {string} the confirm id to mail now, or '' when the address has had enough of them */
+  claimConfirmSlot(userId, cooldownMs, now = Date.now()) {
+    const rec = this.users.get(userId);
+    if (!rec || rec.confirmed || !rec.confirmId) return '';
+    const addr   = this.address(rec.email);
+    const recent = (addr.confirms || []).filter((t) => now - t < DAY_MS);
+    if (addr.suppressed || recent.length >= MAX_CONFIRM_MAILS_PER_DAY) return '';
+    if (recent.length && now - recent[recent.length - 1] < cooldownMs) return '';
+    addr.confirms = [...recent, now];
+    this.save();
+    return rec.confirmId;
   }
 
-  /** @returns {string} the userId the token attests to, or '' if it does not verify. */
-  verifyUnsubscribeToken(token) {
-    if (typeof token !== 'string') return '';
-    const dot = token.lastIndexOf('.');
-    if (dot <= 0) return '';
-    const userId = token.slice(0, dot);
-    const expected = this.unsubscribeToken(userId);
-    const a = Buffer.from(token);
-    const b = Buffer.from(expected);
-    if (a.length !== b.length || !crypto.timingSafeEqual(a, b)) return '';
-    return userId;
+  /** @returns {boolean} true if a mail may go out now (and records the send). */
+  claimSendSlot(userId, cooldownMs, now = Date.now()) {
+    const email = this.emailFor(userId);
+    if (!email) return false;
+    const addr   = this.address(email);
+    const recent = (addr.sent || []).filter((t) => now - t < DAY_MS);
+    if (addr.suppressed || recent.length >= MAX_MAILS_PER_DAY) return false;
+    if (addr.lastSentAt && now - addr.lastSentAt < cooldownMs) return false;
+    addr.lastSentAt = now;
+    addr.sent = [...recent, now];
+    this.save();
+    return true;
+  }
+
+  unsubscribeId(email) { return this.address(email).unsubscribeId; }
+
+  findUnsubscribe(id) {
+    if (typeof id !== 'string' || !ID_RE.test(id)) return '';
+    for (const [address, rec] of this.addresses) if (rec.unsubscribeId === id) return address;
+    return '';
+  }
+
+  /** Unbind an address from every identity and never mail it again. */
+  suppress(email) {
+    const key = normalise(email);
+    this.address(key).suppressed = true;
+    for (const [userId, rec] of this.users) if (normalise(rec.email) === key) this.users.delete(userId);
+    this.save();
   }
 }
 
@@ -210,6 +300,38 @@ function buildMail({ appUrl, unsubscribeUrl }) {
   return { text, html };
 }
 
+function buildConfirmMail({ confirmUrl, unsubscribeUrl }) {
+  const text = [
+    'Someone asked to receive Echo message notifications at this address.',
+    '',
+    `If that was you, confirm it here (valid for 24 hours): ${confirmUrl}`,
+    '',
+    'If not, ignore this mail and nothing more will be sent.',
+    `Never mail this address again: ${unsubscribeUrl}`,
+  ].join('\n');
+
+  const html = [
+    '<div style="font-family:system-ui,sans-serif;font-size:15px;line-height:1.6;color:#111">',
+    '<p>Someone asked to receive Echo message notifications at this address.</p>',
+    `<p><a href="${escapeHtml(confirmUrl)}" style="display:inline-block;padding:10px 18px;`,
+    'background:#4f46e5;color:#fff;border-radius:6px;text-decoration:none">Confirm this address</a></p>',
+    '<p style="color:#555;font-size:13px">The link is valid for 24 hours. If this was not you, ',
+    'ignore this mail and nothing more will be sent.</p>',
+    `<p style="color:#888;font-size:12px"><a href="${escapeHtml(unsubscribeUrl)}">`,
+    'Never mail this address again</a></p>',
+    '</div>',
+  ].join('');
+
+  return { text, html };
+}
+
+/** One-button page. Link scanners open links but do not press buttons, so only POST acts. */
+function buttonPage(question, label) {
+  return '<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width">'
+    + `<title>Echo</title><p>${escapeHtml(question)}</p>`
+    + `<form method="post"><button type="submit">${escapeHtml(label)}</button></form>`;
+}
+
 /**
  * Build the email fallback. Returns `null` when unconfigured, so callers can
  * treat "no Resend key" as simply "no fallback" rather than a failure.
@@ -259,8 +381,12 @@ function attachEmailFallback(app, opts = {}) {
     if (!EMAIL_RE.test(email)) {
       return res.status(400).json({ error: 'email is not a valid address' });
     }
-    store.register(auth.body.userId, email);
-    res.json({ ok: true });
+    const { userId } = auth.body;
+    const state = store.register(userId, email);
+    if (state === 'suppressed') return res.status(409).json({ error: 'this address has opted out of Echo mail' });
+    if (state === 'full')       return res.status(409).json({ error: 'this address cannot be added right now' });
+    if (state === 'pending')    void sendConfirmation(userId, email);
+    res.json({ ok: true, pending: state === 'pending' });
   });
 
   app.post('/api/push/email/unregister', json(), (req, res) => {
@@ -275,15 +401,46 @@ function attachEmailFallback(app, opts = {}) {
     res.json({ ok: true });
   });
 
-  /**
-   * One-click unsubscribe, for the recipient of an unwanted mail. No identity
-   * key needed — they may not be an Echo user at all — so the token in
-   * the link is the authority.
-   */
+  const link = (action, token) =>
+    `${relayUrl.replace(/\/+$/, '')}/api/push/email/${action}?token=${encodeURIComponent(token)}`;
+
+  let confirmHour = { startedAt: 0, count: 0 };
+  async function sendConfirmation(userId, email) {
+    const now = Date.now();
+    if (now - confirmHour.startedAt >= 60 * 60 * 1000) confirmHour = { startedAt: now, count: 0 };
+    if (confirmHour.count >= MAX_CONFIRM_MAILS_PER_HOUR_TOTAL) return;
+    const confirmId = store.claimConfirmSlot(userId, cooldownMs);
+    if (!confirmId) return;
+    confirmHour.count += 1;
+    const mail = buildConfirmMail({
+      confirmUrl:     link('confirm', confirmId),
+      unsubscribeUrl: link('unsubscribe', store.unsubscribeId(email)),
+    });
+    await sender.send({ to: email, subject: 'Confirm your address for Echo notifications', ...mail });
+  }
+
+  // The ids in these links are the authority: the person reading the mail may not be an Echo
+  // user at all, so no identity key is needed.
+  const tokenOf = (req) => (req.query && req.query.token) || '';
+
+  app.get('/api/push/email/confirm', (req, res) => {
+    if (!store.findConfirm(tokenOf(req))) return res.status(403).type('text/plain').send('This link is not valid any more.');
+    res.type('text/html').send(buttonPage('Receive Echo message notifications at this address?', 'Confirm'));
+  });
+  app.post('/api/push/email/confirm', (req, res) => {
+    if (!store.confirm(tokenOf(req))) return res.status(403).type('text/plain').send('This link is not valid any more.');
+    res.type('text/plain').send('Done — this address will receive Echo notifications.');
+  });
+
   app.get('/api/push/email/unsubscribe', (req, res) => {
-    const userId = store.verifyUnsubscribeToken(req.query && req.query.token);
-    if (!userId) return res.status(403).type('text/plain').send('Invalid unsubscribe link.');
-    store.unregister(userId);
+    if (!store.findUnsubscribe(tokenOf(req))) return res.status(403).type('text/plain').send('Invalid unsubscribe link.');
+    res.type('text/html').send(buttonPage('Stop all Echo mail to this address?', 'Unsubscribe'));
+  });
+  // Also the target of the mail client's own one-click unsubscribe button (RFC 8058).
+  app.post('/api/push/email/unsubscribe', (req, res) => {
+    const address = store.findUnsubscribe(tokenOf(req));
+    if (!address) return res.status(403).type('text/plain').send('Invalid unsubscribe link.');
+    store.suppress(address);
     res.type('text/plain').send('Done — this address will no longer receive Echo emails.');
   });
 
@@ -297,9 +454,7 @@ function attachEmailFallback(app, opts = {}) {
     // Claimed before sending so two concurrent messages cannot both slip through.
     if (!store.claimSendSlot(toUserId, cooldownMs)) return false;
 
-    const unsubscribeUrl =
-      `${relayUrl.replace(/\/+$/, '')}/api/push/email/unsubscribe`
-      + `?token=${encodeURIComponent(store.unsubscribeToken(toUserId))}`;
+    const unsubscribeUrl = link('unsubscribe', store.unsubscribeId(to));
     const { text, html } = buildMail({ appUrl, unsubscribeUrl });
 
     const result = await sender.send({

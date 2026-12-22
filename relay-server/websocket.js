@@ -10,7 +10,7 @@ import {
 } from './config.js';
 import { db } from './db.js';
 import { getSecureSession, resolveWsIdentityTier } from './auth.js';
-import { messageCache, cacheMessage } from './persistence.js';
+import { liveCachedMessages, cacheMessage } from './persistence.js';
 import { indexContent, writeCategrisationResult } from './search.js';
 import { getChatRoomId, storeChatMessage, markMessagesAsRead, markMessagesDelivered, getPendingMessagesForUser } from './chat.js';
 import { queueForCategorisation, markAlreadyCategorised } from './auto-categorise.js';
@@ -24,6 +24,7 @@ const WIRE_FILTER_MODE = ['off', 'log', 'enforce'].includes(process.env.WIRE_FIL
 
 // ─── Ping / keepalive ─────────────────────────────────────────────────────────
 const PING_INTERVAL = 20_000;
+const MAX_ROOMS_PER_SOCKET = 100;
 const pingTimer = setInterval(() => {
   wss.clients.forEach(ws => {
     if (ws.isAlive === false) { ws.terminate(); return; }
@@ -73,6 +74,12 @@ wss.on('connection', (ws, req) => {
   let identityTier = 'unverified';
   const peerIp = req.headers['x-real-ip'] || req.headers['x-forwarded-for']?.split(',')[0].trim() || req.socket.remoteAddress || 'unknown';
 
+  // Abuse budgets follow the first peerId this socket registers. Registering again under
+  // another peerId does not start a fresh budget.
+  let limitKey = peerIp;
+  let cacheSent = false;
+  const joinedRooms = new Set();
+
   ws._wireFilterMode = WIRE_FILTER_MODE;
 
   ws.isAlive = true;
@@ -100,15 +107,15 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
           ? undefined
           : Math.max(10, Math.floor(rateLimiter.wsLimit / 2));
 
-        const wsCheck = rateLimiter.checkWs(peerId || peerIp, wsLimitOverride);
+        const wsCheck = rateLimiter.checkWs(limitKey, wsLimitOverride);
         if (!wsCheck.allowed) {
           if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'RATE_LIMITED', retryAfter: wsCheck.retryAfter }));
           return;
         }
 
         const msgHash = crypto.createHash('sha256').update(message.toString().slice(0, 1000)).digest('hex');
-        botDetector.recordMessage(peerId || peerIp, msgHash);
-        const botAction = botDetector.getAction(peerId || peerIp);
+        botDetector.recordMessage(limitKey, msgHash);
+        const botAction = botDetector.getAction(limitKey);
         if (botAction.action === 'ban') {
           console.log(`🤖 Banning peer ${sanitizeLogString(peerId || peerIp)} (bot score: ${botAction.score})`);
           if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'BANNED', reason: 'Automated behavior detected' }));
@@ -239,14 +246,28 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
             if (stale.ws !== ws) { try { if (stale.ws.readyState === 1) stale.ws.close(); } catch {} }
             clients.delete(data.peerId);
           }
+          // One live entry per socket: a socket that changes its peerId gives the old one up.
+          if (peerId && peerId !== data.peerId && clients.get(peerId)?.ws === ws) {
+            clients.delete(peerId);
+            for (const roomId of joinedRooms) {
+              const members = rooms.get(roomId);
+              members?.delete(peerId);
+              if (members?.size === 0) rooms.delete(roomId);
+            }
+            joinedRooms.clear();
+          }
           userId = claimedUserId;
           peerId = data.peerId;
+          if (limitKey === peerIp) limitKey = peerId;
           clients.set(peerId, { ws, userId, peerId, proven });
           botDetector.onRegister(peerId);
           // Send registered ack so client knows it's safe to send chat-read frames
           if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'registered', peerId, userId }));
           broadcast({ type: 'peer-list', peers: Array.from(clients.keys()) });
-          for (const msg of messageCache) { try { ws.send(JSON.stringify(msg)); } catch {} }
+          if (!cacheSent) {
+            cacheSent = true;
+            for (const msg of liveCachedMessages()) { try { ws.send(JSON.stringify(msg)); } catch {} }
+          }
           // Flush any messages stored while this user was offline.
           // Each row's encrypted_content is the full Signal wire envelope JSON
           // (v, eph, dh, n, pn, ct, timestamp) stored at send time so we can
@@ -302,6 +323,11 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'INVALID_
             break;
           }
           const roomId = data.roomId || 'default';
+          if (!joinedRooms.has(roomId) && joinedRooms.size >= MAX_ROOMS_PER_SOCKET) {
+            if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'ROOM_LIMIT', reason: 'too many rooms joined' }));
+            break;
+          }
+          joinedRooms.add(roomId);
           if (!rooms.has(roomId)) rooms.set(roomId, new Set());
           rooms.get(roomId).add(peerId);
           break;
@@ -572,7 +598,7 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
         case 'request-pow': {
           const deviceId = data.deviceId || peerId;
           const action   = data.action || 'default';
-          const botScore = botDetector.getScore(peerId || peerIp);
+          const botScore = botDetector.getScore(limitKey);
           const sessionUser = sessionUserCache || await sessionFor();
           if (sessionUser) sessionUserCache = sessionUser;
           const resolvedTier = resolveWsIdentityTier(sessionUser, data.identityUsername);
