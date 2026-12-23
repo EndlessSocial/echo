@@ -88,6 +88,7 @@
               <div class="net-seg" role="tablist" :aria-label="$ui('Feed order')">
                 <button role="tab" :aria-selected="feedMode === 'for-you'" :class="{ active: feedMode === 'for-you' }" @click="setFeedMode('for-you')">{{ $ui("Relevant") }}</button>
                 <button role="tab" :aria-selected="feedMode === 'latest'" :class="{ active: feedMode === 'latest' }" @click="setFeedMode('latest')">{{ $ui("Recent") }}</button>
+                <button role="tab" :aria-selected="feedMode === 'most-viewed'" :class="{ active: feedMode === 'most-viewed' }" @click="setFeedMode('most-viewed')">{{ $ui("Most viewed") }}</button>
               </div>
             </div>
             <div class="net-composer">
@@ -117,6 +118,7 @@
                 <span class="feed-pills-divider"></span>
                 <button class="scope-pill" :class="{ active: feedMode === 'for-you' }" @click="setFeedMode('for-you')">{{ $ui("✦ For You") }}</button>
                 <button class="scope-pill" :class="{ active: feedMode === 'latest' }"  @click="setFeedMode('latest')">{{ $ui("Latest") }}</button>
+                <button class="scope-pill" :class="{ active: feedMode === 'most-viewed' }" @click="setFeedMode('most-viewed')">{{ $ui("Most viewed") }}</button>
               </div>
               <!-- Mobile row 2: category pills -->
               <div class="feed-pills-row feed-cat-pills-row">
@@ -512,10 +514,10 @@ import { useNavStore } from '../stores/navStore';
 // ── New components ─────────────────────────────────────────────────────────
 import { Post } from '../services/postService';
 import { Poll } from '../services/pollService';
-import { GunService } from '../services/gunService';
+import { GunService, GUN_NAMESPACE } from '../services/gunService';
 import { UserService } from '../services/userService';
 import { warmupFromDB } from '../services/dbWarmup';
-import { fetchVoteTallies } from '../services/relayFeedService';
+import { fetchVoteTallies, fetchFeedPage } from '../services/relayFeedService';
 import { ModerationService, moderationVersion } from '../services/moderationService';
 import { RelayManager } from '../services/relayManager';
 import config from '../config';
@@ -767,8 +769,64 @@ async function bootstrapChat() {
 }
 
 // ── Feed mode & categories ─────────────────────────────────────────────────
-const feedMode = ref<'for-you' | 'latest'>('for-you');
-function setFeedMode(mode: 'for-you' | 'latest') { feedMode.value = mode; }
+type FeedMode = 'for-you' | 'latest' | 'most-viewed';
+const feedMode = ref<FeedMode>('for-you');
+function setFeedMode(mode: FeedMode) { feedMode.value = mode; }
+
+// ── Most viewed ────────────────────────────────────────────────────────────
+// The relay ranks posts and polls by the view counts it keeps in search_index
+// (GET /api/feed?sort=views). We use that ranking to order what this device
+// already holds, and copy the counts onto the cards. Items are NOT injected
+// from REST: v4+ namespaces stay Gun-only (see dbWarmup.ts), so a post that
+// hasn't synced over Gun yet simply isn't listed until it does.
+// A relay without the views route answers newest first; the counts it sends
+// still let us sort those items correctly, so the tab degrades gracefully.
+const VIEW_RANKING_LIMIT = 50;           // relay caps a page at 50
+const VIEW_RANKING_PAGES = 2;            // top 100 is plenty for a home feed
+const VIEW_RANKING_TTL_MS = 60_000;
+const viewRanking = ref<Map<string, number>>(new Map()); // `${type}-${id}` → views
+let viewRankingFetchedAt = 0;
+let viewRankingInFlight: Promise<void> | null = null;
+
+async function loadViewRanking(force = false): Promise<void> {
+  if (!force && Date.now() - viewRankingFetchedAt < VIEW_RANKING_TTL_MS) return;
+  if (viewRankingInFlight) return viewRankingInFlight;
+  viewRankingInFlight = (async () => {
+    const ranking = new Map<string, number>();
+    const postCounts: Record<string, { viewCount: number; uniqueViewers: number }> = {};
+    const pollCounts: Record<string, { viewCount: number; uniqueViewers: number }> = {};
+    let offset = 0;
+    for (let page = 0; page < VIEW_RANKING_PAGES; page++) {
+      const res = await fetchFeedPage({
+        sort: 'views', limit: VIEW_RANKING_LIMIT, offset, dataVersion: GUN_NAMESPACE,
+      });
+      for (const item of res.items) {
+        const id = item.data?.id;
+        if (!id) continue;
+        const views = Number(item.data.viewCount) || 0;
+        const counts = { viewCount: views, uniqueViewers: Number(item.data.uniqueViewers) || 0 };
+        ranking.set(`${item.type}-${id}`, views);
+        if (item.type === 'post') postCounts[id] = counts;
+        else pollCounts[id] = counts;
+      }
+      // nextOffset is only sent by a relay that understood sort=views.
+      if (typeof res.nextOffset !== 'number') break;
+      offset = res.nextOffset;
+    }
+    // An unreachable relay returns nothing: keep the last good ranking.
+    if (ranking.size > 0) {
+      postStore.patchViewCounts(postCounts);
+      pollStore.patchViewCounts(pollCounts);
+      viewRanking.value = ranking;
+      viewRankingFetchedAt = Date.now();
+    }
+  })().finally(() => { viewRankingInFlight = null; });
+  return viewRankingInFlight;
+}
+
+watch(feedMode, (mode) => {
+  if (mode === 'most-viewed') void loadViewRanking();
+});
 
 function categoryFromRoute(): string {
   const raw   = route.query.category;
@@ -923,6 +981,16 @@ const combinedFeed = computed(() => {
   if (feedMode.value === 'latest') {
     return filtered
       .sort((a, b) => b.createdAt - a.createdAt)
+      .slice(0, postStore.visibleCount);
+  }
+
+  // Most viewed — relay ranking first, then this device's counts, newest on ties
+  if (feedMode.value === 'most-viewed') {
+    const ranking = viewRanking.value;
+    const views = (i: { type: string; data: any }) =>
+      ranking.get(`${i.type}-${i.data.id}`) ?? (Number(i.data.viewCount) || 0);
+    return filtered
+      .sort((a, b) => (views(b) - views(a)) || (b.createdAt - a.createdAt))
       .slice(0, postStore.visibleCount);
   }
 

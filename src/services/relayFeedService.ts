@@ -82,7 +82,12 @@ export type FeedItem =
 export interface FeedPage {
   items: FeedItem[];
   hasMore: boolean;
+  /** Only set for sort=views: offset of the next page, or null on the last one. */
+  nextOffset?: number | null;
 }
+
+/** 'recent' = newest first (default). 'views' = most viewed first, ties newest first. */
+export type FeedSort = 'recent' | 'views';
 
 // ─── Internal helpers ─────────────────────────────────────────────────────────
 
@@ -107,13 +112,26 @@ export interface FeedOptions {
   before?: number;
   /** Page size 1–50. Default 20. */
   limit?: number;
-  dataVersion?: 'v4' | 'v3' | 'v2';
+  /** Namespace to read (v2–v5). Omit for the relay's active namespace. */
+  dataVersion?: string;
+  /**
+   * Feed order. 'views' needs a relay with the ?sort=views route (PR #69);
+   * an older relay ignores it and answers newest first.
+   */
+  sort?: FeedSort;
+  /** Page offset for sort=views (the relay caps it at 500). Ignored otherwise. */
+  offset?: number;
 }
 
 export async function fetchFeedPage(opts: FeedOptions = {}): Promise<FeedPage> {
   const params = new URLSearchParams();
   if (opts.communityIds) params.set('communityIds', opts.communityIds);
-  if (opts.before && opts.before > 0) params.set('before', String(opts.before));
+  if (opts.sort === 'views') {
+    params.set('sort', 'views');
+    if (opts.offset && opts.offset > 0) params.set('offset', String(opts.offset));
+  } else if (opts.before && opts.before > 0) {
+    params.set('before', String(opts.before));
+  }
   if (opts.limit) params.set('limit', String(opts.limit));
   if (opts.dataVersion) params.set('dataVersion', opts.dataVersion);
   try {
@@ -123,6 +141,9 @@ export async function fetchFeedPage(opts: FeedOptions = {}): Promise<FeedPage> {
     return {
       items: Array.isArray(json?.items) ? (json.items as FeedItem[]) : [],
       hasMore: !!json.hasMore,
+      ...(typeof json?.nextOffset === 'number' || json?.nextOffset === null
+        ? { nextOffset: json.nextOffset as number | null }
+        : {}),
     };
   } catch {
     return { items: [], hasMore: false };
