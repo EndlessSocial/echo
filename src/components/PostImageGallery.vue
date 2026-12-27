@@ -5,7 +5,7 @@
         <ion-icon :icon="imagesOutline" aria-hidden="true"></ion-icon>
         {{ $ui("Carousel") }}
       </span>
-      <span class="pig-count" aria-live="polite">{{ active + 1 }} / {{ cids.length }}</span>
+      <span class="pig-count" aria-live="polite">{{ active + 1 }} / {{ list.length }}</span>
       <button type="button" class="pig-expand" :aria-label="$ui('Expand image')" @click="openAt(active)">
         <ion-icon :icon="expandOutline" aria-hidden="true"></ion-icon>
       </button>
@@ -23,7 +23,7 @@
       <img
         v-if="srcs[active]"
         :src="srcs[active]!"
-        :alt="`${alt} (${active + 1}/${cids.length})`"
+        :alt="`${alt} (${active + 1}/${list.length})`"
         class="pig-img"
         loading="lazy"
       />
@@ -34,12 +34,12 @@
 
     <div ref="stripEl" class="pig-thumbs">
       <button
-        v-for="(cid, i) in cids"
+        v-for="(cid, i) in list"
         :key="cid"
         type="button"
         class="pig-thumb"
         :class="{ 'pig-thumb--active': i === active }"
-        :aria-label="`${i + 1} / ${cids.length}`"
+        :aria-label="`${i + 1} / ${list.length}`"
         :aria-current="i === active"
         @click="select(i)"
       >
@@ -57,6 +57,7 @@ import { computed, nextTick, ref, watch } from 'vue';
 import { IonIcon } from '@ionic/vue';
 import { expandOutline, imagesOutline } from 'ionicons/icons';
 import ImageLightbox from './ImageLightbox.vue';
+import { MAX_POST_IMAGES } from '../services/postService';
 
 const props = defineProps<{
   /** Ordered image cids; the first one may be pre-resolved via `primarySrc`. */
@@ -67,6 +68,10 @@ const props = defineProps<{
   /** Detail view: prefer full resolution. Feed view: synced previews only. */
   full?: boolean;
 }>();
+
+// The list comes from another peer: dedupe and cap it so a crafted post can't
+// trigger unbounded reads and DOM nodes.
+const list = computed(() => [...new Set(props.cids)].slice(0, MAX_POST_IMAGES));
 
 const active = ref(0);
 const srcs = ref<(string | null)[]>([]);
@@ -79,7 +84,7 @@ const lbStart = ref(0);
 const lbSrcs = computed(() => srcs.value.filter((s): s is string => !!s));
 function openAt(i: number) {
   if (!srcs.value[i]) {
-    if (failed.value[i]) void fetchTile(props.cids[i], i, generation);
+    if (failed.value[i]) void fetchTile(list.value[i], i, generation);
     return;
   }
   lbStart.value = srcs.value.slice(0, i).filter(Boolean).length;
@@ -88,7 +93,7 @@ function openAt(i: number) {
 
 function select(i: number) {
   active.value = i;
-  if (failed.value[i]) void fetchTile(props.cids[i], i, generation);
+  if (failed.value[i]) void fetchTile(list.value[i], i, generation);
   // Scroll only the strip: scrollIntoView would also move the feed.
   void nextTick(() => {
     const strip = stripEl.value;
@@ -100,7 +105,7 @@ function select(i: number) {
 }
 
 function step(delta: number) {
-  const n = props.cids.length;
+  const n = list.value.length;
   if (n) select((active.value + delta + n) % n);
 }
 
@@ -127,28 +132,28 @@ async function fetchTile(cid: string, i: number, gen: number) {
   failed.value[i] = false;
   for (const gap of RETRY_GAPS_MS) {
     if (gap) await new Promise(r => setTimeout(r, gap));
-    if (gen !== generation || props.cids[i] !== cid || srcs.value[i]) return;
+    if (gen !== generation || list.value[i] !== cid || srcs.value[i]) return;
     try {
       // Detail view wants full-res (local IndexedDB first); feed only needs the synced thumbnail.
       const data = props.full
         ? await IPFSService.downloadImage(cid)
         : (i === 0 && props.primarySrc) || await IPFSService.getThumbnail(cid);
-      if (data) { if (gen === generation && props.cids[i] === cid) srcs.value[i] = data; return; }
+      if (data) { if (gen === generation && list.value[i] === cid) srcs.value[i] = data; return; }
     } catch { /* try again */ }
   }
   if (gen === generation) failed.value[i] = true;
 }
 
 function load() {
-  const list = props.cids;
+  const cids = list.value;
   generation++;
   active.value = 0;
-  srcs.value = list.map((_, i) => (i === 0 && props.primarySrc ? props.primarySrc : null));
-  failed.value = list.map(() => false);
-  list.forEach((cid, i) => { if (!srcs.value[i]) void fetchTile(cid, i, generation); });
+  srcs.value = cids.map((_, i) => (i === 0 && props.primarySrc ? props.primarySrc : null));
+  failed.value = cids.map(() => false);
+  cids.forEach((cid, i) => { if (!srcs.value[i]) void fetchTile(cid, i, generation); });
 }
 
-watch(() => [props.cids.join(','), props.full], load, { immediate: true });
+watch(() => [list.value.join(','), props.full], load, { immediate: true });
 </script>
 
 <style scoped>
