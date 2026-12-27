@@ -101,7 +101,7 @@
             </template>
           </Suspense>
         </template>
-        <span v-if="post.imageIPFS" class="post-media-chip">{{ $ui("IPFS") }}</span>
+        <span v-if="post.imageIPFS && postCids.length <= 1" class="post-media-chip">{{ $ui("IPFS") }}</span>
       </div>
 
       <ImageLightbox
