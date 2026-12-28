@@ -12,6 +12,10 @@
       </span>
     </div>
 
+    <div v-if="resultsVisible && !poll.isPrivate" class="pi-card pi-trend">
+      <PollTrendCard :poll="poll" />
+    </div>
+
     <div v-if="resultsVisible" class="pi-grid">
       <!-- Momentum: leader's margin over runner-up, as observed -->
       <div class="pi-card">
@@ -75,6 +79,7 @@ import type { usePollMomentum } from '../../composables/usePollMomentum';
 import { optionAccent as accent } from '../../utils/pollAccents';
 import { ui } from '../../i18n';
 import Sparkline from './Sparkline.vue';
+import PollTrendCard from './PollTrendCard.vue';
 
 const props = defineProps<{ poll: Poll; resultsVisible: boolean; momentum: ReturnType<typeof usePollMomentum> }>();
 const m = props.momentum;
@@ -138,6 +143,7 @@ function formatLeft(ms: number): string {
 @media (prefers-reduced-motion: reduce) { .pi-live__dot { animation: none; } }
 
 .pi-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(220px, 1fr)); gap: 10px; }
+.pi-trend { margin-bottom: 12px; }
 .pi-card { padding: 12px 14px; border-radius: 14px; background: rgba(255,255,255,.025); border: 1px solid rgba(255,255,255,.08); min-width: 0; }
 .pi-card__head { display: flex; justify-content: space-between; gap: 8px; font-size: .8rem; font-weight: 650; margin-bottom: 10px; }
 .pi-tag { font-weight: 700; font-size: .75rem; color: var(--ion-color-primary); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 60%; }

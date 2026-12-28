@@ -36,7 +36,7 @@
     <!-- Topics gaining momentum -->
     <section class="ars-section">
       <header class="ars-header">
-        <h2>{{ $ui("Topics gaining momentum") }}</h2>
+        <h2>{{ $ui("Trending topics") }}</h2>
         <span class="ars-pill">{{ $ui("This week") }} <svg viewBox="0 0 24 24" fill="none" width="11" height="11" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
       </header>
       <div v-if="trendingLoaded" class="ars-list">
@@ -59,13 +59,22 @@
       </div>
     </section>
 
-    <!-- About Echo -->
+    <!-- Posts this week (relay-wide, from /api/stats/daily) -->
+    <section v-if="weekly" class="ars-section">
+      <header class="ars-header">
+        <h2>{{ $ui("Posts this week") }}</h2>
+        <span class="ars-pill">{{ weekly.total.toLocaleString() }}</span>
+      </header>
+      <LineChart :series="[{ values: weekly.values, color: 'var(--app-accent)' }]" :x-labels="weekly.labels" area :label="$ui('Posts this week')" />
+    </section>
+
+    <!-- About this relay -->
     <section class="ars-section ars-about">
       <div class="ars-about-row">
         <div class="ars-about-text">
-          <h2>{{ $ui("Echo") }}</h2>
-          <p>{{ $ui("A peer-to-peer network built on GunDB. Content syncs across all peers — no central server required.") }}</p>
-          <button class="ars-link ars-about-link" @click="router.push('/resilience')">{{ $ui("Learn more →") }}</button>
+          <h2>{{ $ui("About this relay") }}</h2>
+          <p>{{ $ui("Community-run spaces for polls, discussion and shared interests. No single company can delete your groups, and your private communities stay encrypted on your device.") }}</p>
+          <button class="ars-link ars-about-link" @click="router.push('/platform')">{{ $ui("Learn how it works →") }}</button>
           <nav class="ars-info-links" :aria-label="$ui('More about Echo')">
             <router-link to="/platform">{{ $ui("How it works") }}</router-link>
             <router-link to="/pricing">{{ $ui("Pricing") }}</router-link>
@@ -92,9 +101,20 @@ import { CATEGORY_MAP } from '../composables/useCategories';
 import { ModerationService, moderationVersion } from '../services/moderationService';
 import config from '../config';
 import BitMascot from './BitMascot.vue';
+import LineChart from './LineChart.vue';
+import { useRelayStatsStore } from '../stores/relayStatsStore';
 import { useBitStore } from '../stores/bitStore';
 
 const router = useRouter();
+const relayStats = useRelayStatsStore();
+onMounted(() => { void relayStats.loadDaily(); });
+const weekly = computed(() => {
+  const d = relayStats.daily;
+  if (!d?.length) return null;
+  const values = d.map(x => x.posts + x.polls);
+  const labels = d.map(x => new Date(`${x.day}T12:00:00Z`).toLocaleDateString(undefined, { weekday: 'short' }));
+  return { values, labels, total: values.reduce((a, b) => a + b, 0) };
+});
 const bit = useBitStore();
 // Bit perks up when you still need a username; clicking him takes you there.
 const bitMood = computed(() => (bit.hasUsername === false ? 'alert' : 'idle'));
@@ -186,9 +206,11 @@ onMounted(async () => {
   .ars-sticky {
     border: 0 !important; background: none !important; padding: 0 !important;
     display: flex; flex-direction: column; gap: 12px;
-    position: sticky; top: 16px; 
-    
+    position: sticky; top: 16px;
+    /* Taller than the viewport: scroll on its own, or the bottom card is unreachable. */
+    max-height: calc(100dvh - 96px); overflow-y: auto; scrollbar-width: thin;
   }
+  .ars-sticky > * { flex-shrink: 0; }
 }
 
 @media (min-width: 1024px) { .app-right-sidebar { width: 272px; } }

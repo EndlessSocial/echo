@@ -23,6 +23,11 @@
         <div><dt><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M13 3L5 14h6l-1 7 8-11h-6l1-7z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></dt><dd>{{ latency == null ? '—' : `${latency} ms` }}</dd><dd class="rps-stats__k">{{ $ui("latency") }}</dd></div>
       </dl>
 
+      <dl v-if="stats.overview" class="rps-stats rps-stats--content">
+        <div><dt><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><circle cx="9" cy="9" r="3" stroke="currentColor" stroke-width="1.7"/><path d="M3.5 19c.7-3 2.9-4.5 5.5-4.5s4.8 1.5 5.5 4.5M16 6.8a3 3 0 010 5.4" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></dt><dd>{{ fmt(stats.overview.spaces) }}</dd><dd class="rps-stats__k">{{ $ui("spaces") }}</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M4 20h4L19 9l-4-4L4 16v4z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/></svg></dt><dd>{{ fmt(stats.overview.posts + stats.overview.polls) }}</dd><dd class="rps-stats__k">{{ $ui("posts") }}</dd></div>
+        <div><dt><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M5 9h14M5 15h14M10 4L8 20M16 4l-2 16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg></dt><dd>{{ fmt(stats.overview.topics) }}</dd><dd class="rps-stats__k">{{ $ui("topics") }}</dd></div>
+      </dl>
       <hr class="rps-sep" />
       <header class="rps-head rps-head--sub">
         <h2>{{ $ui("Recent activity") }}</h2>
@@ -53,7 +58,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed } from 'vue';
+import { computed, onMounted } from 'vue';
+import { useRelayStatsStore } from '../stores/relayStatsStore';
 import { useRouter } from 'vue-router';
 import { useRelayPulse, timeAgo } from '../composables/useRelayPulse';
 
@@ -61,6 +67,9 @@ defineEmits<{ (e: 'open-relay'): void }>();
 
 const router = useRouter();
 const { relayName, peers, latency, synced, status, activity } = useRelayPulse();
+const stats = useRelayStatsStore();
+onMounted(() => { void stats.loadOverview(); });
+const fmt = (n: number) => (n >= 10_000 ? `${(n / 1000).toFixed(n >= 100_000 ? 0 : 1)}k` : n.toLocaleString());
 
 const statusWord = computed(() => ({ healthy: 'connected', degraded: 'degraded', offline: 'disconnected', checking: 'connecting…' }[status.value]));
 const statusTitle = computed(() => ({ healthy: 'Healthy', degraded: 'Degraded', offline: 'Offline', checking: 'Checking' }[status.value]));
@@ -80,7 +89,9 @@ const healthCopy = computed(() => ({
   .rps-sticky {
     display: flex; flex-direction: column; gap: 12px;
     position: sticky; top: 16px; min-height: calc(100vh - 150px);
+    max-height: calc(100dvh - 96px); overflow-y: auto; scrollbar-width: thin;
   }
+  .rps-sticky > * { flex-shrink: 0; }
   .rps-sticky > .rps-card:first-child { flex: 1; }
 }
 @media (min-width: 1024px) { .rps { width: 272px; } }
@@ -113,6 +124,7 @@ const healthCopy = computed(() => ({
 .rps-state--offline { color: var(--app-danger); }
 
 .rps-stats { display: grid; grid-template-columns: repeat(3, 1fr); gap: 0; margin: 0; }
+.rps-stats--content { margin-top: 14px; padding-top: 14px; border-top: 1px solid #2b332f; }
 .rps-stats > div { display: grid; grid-template-columns: auto; justify-items: start; gap: 2px; min-width: 0; padding: 0 10px; }
 .rps-stats > div:first-child { padding-left: 0; }
 .rps-stats > div + div { border-left: 1px solid #2b332f; }

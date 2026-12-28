@@ -9,6 +9,7 @@ import {
   sendError, requireSecret, validateSearchQuery, validateHttpRequest, ErrorCodes, makeError,
 } from './config.js';
 import { db, queryMySQL } from './db.js';
+import { handleStatsRoutes } from './stats-routes.js';
 import {
   getHttpRateLimitContext, getSecureSession, setSecureSession, createSession, generateSecureToken,
   setOauthStateCookie, clearOauthStateCookie, appendSetCookie, getCookie,
@@ -2206,6 +2207,8 @@ async function handleRequest(req, res) {
     } catch (err) { sendError(res, 500, 'Delete failed', err, '/api/chat-media DELETE'); }
     return;
   }
+
+  if (await handleStatsRoutes(req, res, url)) return;
 
   // ── GET /api/view-counts — batch view count lookup ────────────────────────
   if (req.method === 'GET' && url.pathname === '/api/view-counts') {

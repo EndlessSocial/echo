@@ -18,6 +18,7 @@ import './websocket.js';
 
 // ─── MySQL ────────────────────────────────────────────────────────────────────
 await initMySQL();
+import('./stats-routes.js').then(m => m.startPollSnapshotter()).catch(err => console.warn('[poll-snapshots] not started:', err.message));
 import('./video-ai.js').then(m => m.startVideoAiSweeper()).catch(err => console.warn('[video-ai] not started:', err.message));
 setInterval(() => pruneEngagementHistory(db).catch(() => {}), 60_000).unref();
 
