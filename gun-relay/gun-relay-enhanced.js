@@ -20,7 +20,8 @@ import { ModerationMiddleware } from './moderation-middleware.js';
 import { registerCategoriseRoutes } from './mod-categorise-routes.js';
 import { validateSearchQuery, validateSoulPath } from '../shared-validation/index.js';
 import { ErrorCodes, makeError } from '../shared-validation/errors.js';
-import { NAMESPACE, NAMESPACE_EPOCH_MS, idTimestamp } from '../shared-validation/namespace.js';
+import { NAMESPACE } from '../shared-validation/namespace.js';
+import { createNamespaceGate, CONTENT_SOUL_RE } from './namespace-gate.js';
 import { verifyRawSchnorr } from '../shared-validation/signatures.js';
 
 // Presence claims must be signed by the key they name (same format as
@@ -402,49 +403,11 @@ function sanitiseDataObject(data) {
 const nodeBuffer  = new Map();
 const flushTimers = new Map();
 
-/**
- * Souls holding a full content record in the active namespace. Index nodes,
- * option nodes and vote nodes are deliberately excluded — they carry no
- * dataVersion of their own and are meaningless without a parent record that
- * already passed this gate.
- */
-const CONTENT_SOUL_RE = new RegExp(
-  `^${NAMESPACE}/(?:posts/post-[^/]+|polls/poll-[^/]+|comments/comment_[^/]+|communities/c-[^/]+|communities/[^/]+/(?:posts/post-[^/]+|polls/poll-[^/]+))$`
-);
-
-/**
- * Write-side namespace gate.
- *
- * This is the only guard in the system a stale browser cannot route around:
- * client-side checks only bind clients that actually updated, and the v3→v4
- * leak happened precisely because un-updated clients kept laundering legacy
- * records into the new namespace. Everything must pass through flushNode to
- * reach durable storage, so the boundary is enforced here.
- *
- * Partial updates (vote tallies, edits) carry no dataVersion, so a record that
- * already exists and was previously admitted is allowed through unchanged.
- */
-async function admittedToNamespace(soul, data) {
-  if (!CONTENT_SOUL_RE.test(soul)) return true;
-  if (data && data.dataVersion === NAMESPACE) {
-    const ts = idTimestamp(data.id);
-    if (ts !== null && ts < NAMESPACE_EPOCH_MS) {
-      console.warn(`[namespace] rejected pre-cutover record: ${soul}`);
-      return false;
-    }
-    return true;
-  }
-  // No tag on this write — permit it only as an update to an already-admitted row.
-  try {
-    const [rows] = await db.execute('SELECT data FROM gun_nodes WHERE soul = ?', [soul]);
-    if (rows.length > 0) {
-      const existing = JSON.parse(rows[0].data);
-      if (existing?.dataVersion === NAMESPACE) return true;
-    }
-  } catch { /* fall through to reject */ }
-  console.warn(`[namespace] rejected untagged write to ${soul}`);
-  return false;
-}
+// Write-side namespace gate; everything must pass it in flushNode to reach MySQL.
+const admittedToNamespace = createNamespaceGate(async (soul) => {
+  const [rows] = await db.execute('SELECT data FROM gun_nodes WHERE soul = ?', [soul]);
+  return rows.length > 0 ? JSON.parse(rows[0].data) : null;
+});
 
 /**
  * Ack a client put. Puts touching full content records are acked only after the same
