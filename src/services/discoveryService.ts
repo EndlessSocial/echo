@@ -265,13 +265,9 @@ class DiscoveryService {
           const normalized = this.normalizeAndValidate(raw);
           if (!normalized) return;
           this.upsertEntry(this.discoveryKey(normalized), normalized);
-
-          // NEW: auto-add discovered Gun peer to the live Gun instance
-          // so the mesh grows organically as nodes announce themselves.
-          try {
-            // Announced by strangers: never open a socket to it mid-session.
-            GunService.addPeer(normalized.gun, false);
-          } catch { /* non-fatal */ }
+          // Announced by strangers: keep it as a TTL-bound entry only. Never
+          // persist or register it here (Gun dials any registered peer).
+          // ResilienceService may use entries for the session, up to its cap.
         });
     } catch {
       // Gun unavailable; keep existing cache
