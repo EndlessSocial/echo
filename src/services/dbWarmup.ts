@@ -115,14 +115,12 @@ export async function warmupFromDB(): Promise<void> {
       const { communities } = communitiesResult.value
       let communityCount = 0
       for (const d of communities || []) {
-        if (!d?.id || !d?.displayName) continue
+        if (!d?.id || !d?.displayName || !belongsToNamespace(d)) continue
         const existing = communityStore.communities.find((c: any) => c.id === d.id)
         if (existing) {
-          // Always overwrite with fresh API data
+          // REST rows are unsigned: refresh counters only, never the
+          // creator-signed name/description of a record we already hold.
           Object.assign(existing, {
-            name:        d.name        || d.id,
-            displayName: d.displayName,
-            description: d.description || '',
             memberCount: d.memberCount || 0,
             postCount:   d.postCount   || 0,
           })

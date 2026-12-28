@@ -29,6 +29,8 @@ export class ReferralService {
       const ref = new URLSearchParams(window.location.search).get('ref');
       if (!ref || !PUBKEY_RE.test(ref)) return;
       if (localStorage.getItem(DONE_KEY)) return; // already attributed once
+      // Only brand-new visitors count as invited, not existing users opening a shared link.
+      if (localStorage.getItem('interpoll_onboarding_complete') === 'true') return;
       if (!localStorage.getItem(REF_KEY)) localStorage.setItem(REF_KEY, ref.toLowerCase());
     } catch { /* storage unavailable */ }
   }

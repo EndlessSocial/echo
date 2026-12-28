@@ -371,7 +371,7 @@ export class GunService {
     return [...out.values()];
   }
 
-  static addPeerDynamic(url: string): void {
+  static addPeerDynamic(url: string, connectNow = true): void {
     if (!this.gun) return;
     try {
       this.gun.opt({ peers: [url] });
@@ -384,7 +384,7 @@ export class GunService {
       // through mesh.wire (respects any wire wrapper installed on the mesh).
       const opt = this.gun._?.opt;
       const peer = opt?.peers?.[url];
-      if (peer && !peer.wire && typeof opt?.mesh?.wire === 'function') {
+      if (connectNow && peer && !peer.wire && typeof opt?.mesh?.wire === 'function') {
         opt.mesh.wire(peer);
         this.trackPeerLatency([url]);
       }
@@ -395,9 +395,9 @@ export class GunService {
    * Add a new peer at runtime and persist it via config so it reconnects on reload.
    * Immediately connects — no restart required.
    */
-  static addPeer(peerUrl: string): void {
+  static addPeer(peerUrl: string, connectNow = true): void {
     config.addGunPeer(peerUrl);
-    this.addPeerDynamic(peerUrl);
+    this.addPeerDynamic(peerUrl, connectNow);
     _peerHealth.set(peerUrl, { url: peerUrl, lastSeenMs: 0, latencyMs: null, failures: 0, connected: false });
   }
 

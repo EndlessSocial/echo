@@ -269,7 +269,8 @@ class DiscoveryService {
           // NEW: auto-add discovered Gun peer to the live Gun instance
           // so the mesh grows organically as nodes announce themselves.
           try {
-            GunService.addPeer(normalized.gun);
+            // Announced by strangers: never open a socket to it mid-session.
+            GunService.addPeer(normalized.gun, false);
           } catch { /* non-fatal */ }
         });
     } catch {
