@@ -2,9 +2,9 @@
 // Creator-program referral tracking (frontend-only, pre-payments).
 //
 // Flow: an invite link carries ?ref=<inviterUserId>. captureFromUrl() stashes
-// it in localStorage on first load; recordPending() writes a SIGNED record
-// referrals/<inviter>/<newUserId> = { at, sig } into Gun once the visitor has
-// an identity. countFor() counts only records that
+// it in localStorage on first load; if the new user agrees,
+// recordPending() writes a SIGNED record
+// referrals/<inviter>/<newUserId> = { at, sig } into Gun. countFor() counts only records that
 //   - are keyed by a valid pubkey-hex user id (user ids ARE Schnorr pubkeys),
 //   - carry a valid signature by that user over (inviter, user, at), and
 //   - belong to a user with a published profile in Gun.
@@ -35,6 +35,20 @@ export class ReferralService {
     } catch { /* storage unavailable */ }
   }
 
+  /** An invite link was used and the visitor hasn't answered the consent prompt. */
+  static hasPending(): boolean {
+    try { return Boolean(localStorage.getItem(REF_KEY)) && !localStorage.getItem(DONE_KEY); }
+    catch { return false; }
+  }
+
+  static decline(): void {
+    try {
+      localStorage.setItem(DONE_KEY, 'declined');
+      localStorage.removeItem(REF_KEY);
+    } catch { /* storage unavailable */ }
+  }
+
+  /** Publishes the signed record. Call only after the user has agreed. */
   static async recordPending(userId: string | undefined | null): Promise<void> {
     try {
       const ref = localStorage.getItem(REF_KEY);

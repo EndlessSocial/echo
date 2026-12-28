@@ -15,7 +15,6 @@ export const useUserStore = defineStore('user', () => {
   async function loadCurrentUser(): Promise<void> {
     currentUser.value = await UserService.getCurrentUser();
     profiles.value[currentUser.value.id] = currentUser.value;
-    void ReferralService.recordPending(currentUser.value.id);
   }
 
   const referralCount = ref(0);
@@ -38,6 +37,14 @@ export const useUserStore = defineStore('user', () => {
         .map(p => ({ id: p.id, type: 'poll' as const, title: p.question, createdAt: p.createdAt, views: p.viewCount ?? 0 })),
     ];
     return CreatorStatsService.loadContent(id, local);
+  }
+
+  const hasPendingReferral = () => ReferralService.hasPending();
+  const declineReferral = () => ReferralService.decline();
+  /** Publishes the invite link between the two accounts. Only call on an explicit yes. */
+  async function acceptReferral(): Promise<void> {
+    if (!currentUser.value) await loadCurrentUser();
+    await ReferralService.recordPending(currentUser.value?.id);
   }
 
   const profileRequests = new Map<string, Promise<UserProfile | null>>();
@@ -74,5 +81,8 @@ export const useUserStore = defineStore('user', () => {
     referralCount,
     loadReferralCount,
     loadCreatorContent,
+    hasPendingReferral,
+    acceptReferral,
+    declineReferral,
   };
 });

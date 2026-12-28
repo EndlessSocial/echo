@@ -1,13 +1,6 @@
 import { VisitorTrackingService } from './services/visitorTrackingService';
 import { ReferralService } from './services/referralService';
 ReferralService.captureFromUrl();
-// Attribute the invite once an identity exists (new visitors get one on first load).
-setTimeout(() => {
-  void import('./services/userService')
-    .then(({ UserService }) => UserService.getCurrentUser())
-    .then((u) => ReferralService.recordPending(u?.id))
-    .catch(() => {});
-}, 8000);
 import { createApp } from 'vue';
 import { createPinia } from 'pinia';
 import { IonicVue } from '@ionic/vue';

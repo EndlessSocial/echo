@@ -13,6 +13,7 @@
       <BitCoach v-if="appReady" />
       <DelightLayer v-if="appReady" />
       <DownloadAppPrompt />
+      <ReferralConsent v-if="appReady" />
     </template>
   </ion-app>
 </template>
@@ -41,6 +42,7 @@ import { isEmbedMode } from './utils/embed';
 // Embedded polls (iframes on other sites) render without any app chrome.
 const embed = isEmbedMode();
 import DownloadAppPrompt from './components/DownloadAppPrompt.vue';
+import ReferralConsent from './components/ReferralConsent.vue';
 import AuroraBackground from './components/AuroraBackground.vue';
 import { syncNativeTheme } from './native/themeChrome';
 
