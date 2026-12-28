@@ -89,7 +89,7 @@ const healthCopy = computed(() => ({
   .rps-sticky {
     display: flex; flex-direction: column; gap: 12px;
     position: sticky; top: 16px; min-height: calc(100vh - 150px);
-    max-height: calc(100dvh - 96px); overflow-y: auto; scrollbar-width: thin;
+    max-height: calc(100dvh - 120px); overflow-y: auto; scrollbar-width: thin;
   }
   .rps-sticky > * { flex-shrink: 0; }
   .rps-sticky > .rps-card:first-child { flex: 1; }

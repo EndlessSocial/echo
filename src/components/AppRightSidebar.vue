@@ -208,7 +208,7 @@ onMounted(async () => {
     display: flex; flex-direction: column; gap: 12px;
     position: sticky; top: 16px;
     /* Taller than the viewport: scroll on its own, or the bottom card is unreachable. */
-    max-height: calc(100dvh - 96px); overflow-y: auto; scrollbar-width: thin;
+    max-height: calc(100dvh - 120px); overflow-y: auto; scrollbar-width: thin;
   }
   .ars-sticky > * { flex-shrink: 0; }
 }
