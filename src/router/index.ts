@@ -82,6 +82,7 @@ export const routes: Array<RouteRecordRaw> = [
     beforeEnter: (to) => new URLSearchParams(to.hash.replace(/^#/, '')).get('id')
       ? true : { path: '/home', query: { tab: 'chat' } },
   },
+  { path: '/monetization', name: 'Monetization', component: () => import('../views/MonetizationPage.vue') },
   { path: '/resilience', name: 'Resilience', component: () => import('../views/ResiliencePage.vue') },
   { path: '/chatroom/:roomId', name: 'ChatRoom', component: () => import('../views/ChatRoomPage.vue'), props: true },
   // Groups now live in the Messages tab alongside direct chats.

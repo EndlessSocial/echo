@@ -119,6 +119,13 @@
       </svg>
       <span>{{ $ui("Chain Explorer") }}</span>
     </button>
+    <button class="asn-item asn-util" :class="{ active: activeRoute==='monetization' }" @click="router.push('/monetization')">
+      <svg class="asn-icon" viewBox="0 0 24 24" fill="none">
+        <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/>
+        <path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6.5v11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>
+      </svg>
+      <span>{{ $ui("Monetization") }}</span>
+    </button>
     <button class="asn-item asn-util" :class="{ active: activeRoute==='resilience' }" @click="router.push('/resilience')">
       <svg class="asn-icon" viewBox="0 0 24 24" fill="none">
         <path d="M12 2l8 3v6c0 5-3.4 8.4-8 11-4.6-2.6-8-6-8-11V5l8-3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>
@@ -173,6 +180,7 @@ const activeRoute = computed(() => {
   if (p.includes('setting'))       return 'settings';
   if (p.includes('chain'))         return 'chain';
   if (p.includes('resilience'))    return 'resilience';
+  if (p.includes('monetization'))  return 'monetization';
   return '';
 });
 

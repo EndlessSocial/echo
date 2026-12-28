@@ -88,8 +88,13 @@ export async function warmupFromDB(): Promise<void> {
     // This was previously `<= 3`, a literal written during the v3 era that
     // happened to do the right thing at the v4 bump. Deriving it keeps the next
     // bump from depending on someone having guessed correctly.
-    const CLEAN_SLATE_FROM = 4
-    const shouldWarmApiFeeds = getNamespaceVersion(GUN_NAMESPACE) < CLEAN_SLATE_FROM
+    //
+    // That gate is no longer needed: the relay's /api/posts, /api/polls and
+    // /api/communities now resolve `dataVersion` and reject unknown namespaces,
+    // and every row is re-checked with belongsToNamespace() below. Skipping the
+    // REST warmup left a brand-new identity (empty IndexedDB) staring at an
+    // empty feed for 5–10s while Gun trickled spaces in one by one.
+    const shouldWarmApiFeeds = true
     const shouldWarmApiCommunities = shouldWarmApiFeeds
 
     // ── Fetch everything in parallel — no sequential blocking ────────────────
@@ -101,7 +106,7 @@ export async function warmupFromDB(): Promise<void> {
         ? apiFetch(`/api/polls?limit=${WARMUP_POLL_LIMIT}&dataVersion=${GUN_NAMESPACE}`)
         : Promise.resolve({ polls: [] }),
       shouldWarmApiCommunities
-        ? apiFetch('/api/communities')
+        ? apiFetch(`/api/communities?dataVersion=${GUN_NAMESPACE}`)
         : Promise.resolve({ communities: [] }),
     ])
 

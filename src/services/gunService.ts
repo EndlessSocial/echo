@@ -33,7 +33,7 @@ export const PROTECTED_SOULS = new Set([
   `${GUN_NAMESPACE}/users`,
 ]);
 
-const NAMESPACED_ROOTS = new Set(['posts', 'communities', 'polls', 'postVotes', 'users', 'comments', 'commentVotes', 'events', 'chatrooms', 'chats', 'chat-presence', 'chat-read', 'chat-p2p', 'server-config', 'user-pubkey-index', 'nearby']);
+const NAMESPACED_ROOTS = new Set(['posts', 'communities', 'polls', 'postVotes', 'users', 'comments', 'commentVotes', 'events', 'chatrooms', 'chats', 'chat-presence', 'chat-read', 'chat-p2p', 'server-config', 'user-pubkey-index', 'nearby', 'referrals']);
 
 function createNamespacedProxy(gun: any, nsNode: any): any {
   return new Proxy(gun, {
@@ -73,7 +73,10 @@ export type PresetProbeStatus = 'pending' | 'live' | 'dead';
 const _peerHealth = new Map<string, PeerHealth>();
 
 export function getPeerHealthReport(): PeerHealth[] {
-  return [..._peerHealth.values()];
+  // Read live socket state: _peerHealth alone was only ever written by addPeer()
+  // (always connected:false), so the Network page listed nothing / 0 peers.
+  try { return GunService.getLivePeerHealth(); }
+  catch { return [..._peerHealth.values()]; }
 }
 
 // ── ServiceWorker tab-relay registration ──────────────────────────────────────
@@ -345,12 +348,45 @@ export class GunService {
   }
 
   /** Dynamically add a peer to the running Gun instance without full reconnect */
+  /** Configured + live Gun peers with their current WebSocket state. */
+  static getLivePeerHealth(): PeerHealth[] {
+    const out = new Map<string, PeerHealth>();
+    for (const [url, h] of _peerHealth) out.set(url, { ...h });
+    for (const url of config.getGunPeers()) {
+      if (!out.has(url)) out.set(url, { url, lastSeenMs: 0, latencyMs: null, failures: 0, connected: false });
+    }
+    const livePeers = this.gun?._?.opt?.peers || {};
+    for (const [key, peer] of Object.entries(livePeers) as [string, any][]) {
+      const url: string = peer?.url || peer?.id || key;
+      if (!url || !/^(https?|wss?):/.test(url)) continue;
+      const open = peer?.wire?.readyState === 1;
+      const prev = out.get(url) ?? { url, lastSeenMs: 0, latencyMs: null, failures: 0, connected: false };
+      out.set(url, {
+        ...prev,
+        connected: open,
+        lastSeenMs: open ? Date.now() : prev.lastSeenMs,
+        latencyMs: this.peerLatency.get(url) ?? prev.latencyMs,
+      });
+    }
+    return [...out.values()];
+  }
+
   static addPeerDynamic(url: string): void {
     if (!this.gun) return;
     try {
       this.gun.opt({ peers: [url] });
       if (!this.peerConnectTime.has(url)) {
         this.peerConnectTime.set(url, performance.now());
+      }
+      // gun.opt() only registers the peer: Gun's websocket adapter returns early
+      // on every opt event after the first (`if(root.once) return`), so a peer
+      // added at runtime stayed unconnected until reload. Open its socket now
+      // through mesh.wire (respects any wire wrapper installed on the mesh).
+      const opt = this.gun._?.opt;
+      const peer = opt?.peers?.[url];
+      if (peer && !peer.wire && typeof opt?.mesh?.wire === 'function') {
+        opt.mesh.wire(peer);
+        this.trackPeerLatency([url]);
       }
     } catch { /* ignore */ }
   }
@@ -373,6 +409,18 @@ export class GunService {
   static removePeer(peerUrl: string): void {
     config.removeGunPeer(peerUrl);
     _peerHealth.delete(peerUrl);
+    // Drop it from the live mesh too: Gun's reconnect loop stops once the URL
+    // is gone from opt.peers, and closing the socket ends the session now.
+    try {
+      const opt = this.gun?._?.opt;
+      const peer = opt?.peers?.[peerUrl];
+      if (peer) {
+        delete opt.peers[peerUrl];
+        clearTimeout(peer.defer);
+        const w = peer.wire;
+        if (w && (w.readyState === 0 || w.readyState === 1)) w.close();
+      }
+    } catch { /* ignore */ }
   }
 
 

@@ -269,7 +269,7 @@ import {
 import { refreshOutline } from 'ionicons/icons';
 import { useRouter } from 'vue-router';
 import { RelayManager, type RelayEndpoint, type TransportStrategySettings } from '../services/relayManager';
-import { getPeerHealthReport } from '../services/gunService';
+import { getPeerHealthReport, GunService } from '../services/gunService';
 import config from '../config';
 
 const router = useRouter();
@@ -372,15 +372,26 @@ function addRelay() {
   addError.value = '';
   const raw = newRelayUrl.value.trim();
   if (!raw) return;
-  try { new URL(raw); }
+  let parsed: URL;
+  try { parsed = new URL(raw); }
   catch { addError.value = 'Invalid URL.'; return; }
   try {
-    const base = raw.replace(/\/gun\/?$/, '').replace(/\/api\/?$/, '');
+    // Accept http(s):// or ws(s):// and derive each endpoint with its own
+    // scheme: RelayManager.isEndpointSetSafe requires ws:/wss: for the socket
+    // and http:/https: for Gun and the API.
+    const secure = parsed.protocol === 'https:' || parsed.protocol === 'wss:';
+    if (!['http:', 'https:', 'ws:', 'wss:'].includes(parsed.protocol)) {
+      addError.value = 'Use an https:// or wss:// address.'; return;
+    }
+    const path = parsed.pathname.replace(/\/+$/, '').replace(/\/(gun|api)$/, '');
+    const host = `${parsed.host}${path}`;
+    const httpBase = `${secure ? 'https' : 'http'}://${host}`;
     RelayManager.addRelay({
-      label:    shortenUrl(base),
-      ws:       base,
-      gun:      `${base}/gun`,
-      api:      `${base}/api`,
+      label:    shortenUrl(httpBase),
+      ws:       `${secure ? 'wss' : 'ws'}://${host}`,
+      gun:      `${httpBase}/gun`,
+      // The API endpoint is the relay origin: callers append /health, /api/...
+      api:      httpBase,
       priority: 1,
       isTor:    raw.includes('.onion'),
       source:   'configured',
@@ -399,7 +410,9 @@ function addGunPeer() {
   const url = newGunPeer.value.trim();
   if (!url) return;
   try {
-    config.addGunPeer?.(url);
+    try { new URL(url); } catch { gunPeerError.value = 'Invalid URL.'; return; }
+    // Persist AND connect now: config.addGunPeer only saved it for next reload.
+    GunService.addPeer(url);
     newGunPeer.value = '';
     pollPeers();
   } catch (e) {

@@ -112,6 +112,10 @@
       <ion-icon :icon="cube"></ion-icon>
       <span>{{ $ui("Chain Explorer") }}</span>
     </button>
+    <button class="side-nav-item side-nav-util" @click="$router.push('/monetization')">
+      <ion-icon :icon="cashOutline"></ion-icon>
+      <span>{{ $ui("Monetization") }}</span>
+    </button>
     <button class="side-nav-item side-nav-util" @click="$router.push('/resilience')">
       <ion-icon :icon="shieldOutline"></ion-icon>
       <span>{{ $ui("Resilience Center") }}</span>

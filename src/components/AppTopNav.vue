@@ -138,6 +138,7 @@ function pick(run: () => void) { menuOpen.value = false; run(); }
 const menuItems = computed(() => {
   const items: Array<{ label: string; icon: string; run: () => void }> = [
     { label: 'Identity', icon: '<circle cx="12" cy="8" r="4" stroke="currentColor" stroke-width="1.7"/><path d="M4 20c0-4 3.58-7 8-7s8 3 8 7" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>', run: () => void router.push('/profile') },
+    { label: 'Monetization', icon: '<circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.7"/><path d="M15 9.5c-.5-1-1.6-1.5-3-1.5-1.7 0-3 .9-3 2s1.3 1.7 3 2 3 .9 3 2-1.3 2-3 2c-1.4 0-2.5-.5-3-1.5M12 6.5v11" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/>', run: () => void router.push('/monetization') },
     { label: 'Resilience Center', icon: '<path d="M12 2l8 3v6c0 5-3.4 8.4-8 11-4.6-2.6-8-6-8-11V5l8-3z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>', run: () => void router.push('/resilience') },
     { label: 'Chain Explorer', icon: '<path d="M21 16V8a2 2 0 00-1-1.73l-7-4a2 2 0 00-2 0l-7 4A2 2 0 003 8v8a2 2 0 001 1.73l7 4a2 2 0 002 0l7-4A2 2 0 0021 16z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/>', run: () => void router.push('/chain-explorer') },
   ];

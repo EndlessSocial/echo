@@ -3,6 +3,10 @@ import { defineStore } from 'pinia';
 import { ref, computed } from 'vue';
 import type { UserProfile } from '../services/userService';
 import { UserService } from '../services/userService';
+import { ReferralService } from '../services/referralService';
+import { CreatorStatsService, type CreatorContent, type CreatorItem } from '../services/creatorStatsService';
+import { usePostStore } from './postStore';
+import { usePollStore } from './pollStore';
 
 export const useUserStore = defineStore('user', () => {
   const profiles = ref<Record<string, UserProfile>>({});
@@ -11,7 +15,31 @@ export const useUserStore = defineStore('user', () => {
   async function loadCurrentUser(): Promise<void> {
     currentUser.value = await UserService.getCurrentUser();
     profiles.value[currentUser.value.id] = currentUser.value;
+    void ReferralService.recordPending(currentUser.value.id);
   }
+
+  const referralCount = ref(0);
+  async function loadReferralCount(): Promise<number> {
+    if (!currentUser.value) await loadCurrentUser();
+    const id = currentUser.value?.id;
+    referralCount.value = id ? await ReferralService.countFor(id) : 0;
+    return referralCount.value;
+  }
+  async function loadCreatorContent(): Promise<CreatorContent> {
+    if (!currentUser.value) await loadCurrentUser();
+    const id = currentUser.value?.id;
+    if (!id) return { items: [], partial: false };
+    const local: CreatorItem[] = [
+      ...Array.from(usePostStore().postsMap.values())
+        .filter(p => p.authorId === id)
+        .map(p => ({ id: p.id, type: 'post' as const, title: p.title, createdAt: p.createdAt, views: p.viewCount ?? 0 })),
+      ...Array.from(usePollStore().pollsMap.values())
+        .filter(p => p.authorId === id && !p.isPrivate)
+        .map(p => ({ id: p.id, type: 'poll' as const, title: p.question, createdAt: p.createdAt, views: p.viewCount ?? 0 })),
+    ];
+    return CreatorStatsService.loadContent(id, local);
+  }
+
   const profileRequests = new Map<string, Promise<UserProfile | null>>();
 
   async function getProfile(userId: string): Promise<UserProfile | null> {
@@ -43,5 +71,8 @@ export const useUserStore = defineStore('user', () => {
     profiles,
     getProfile,
     getCachedKarma,
+    referralCount,
+    loadReferralCount,
+    loadCreatorContent,
   };
 });
