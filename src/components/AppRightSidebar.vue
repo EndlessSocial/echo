@@ -1,6 +1,6 @@
 <template>
   <aside class="app-right-sidebar">
-  <div class="ars-sticky">
+  <div ref="stickyEl" class="ars-sticky">
 
     <!-- Explore spaces -->
     <section class="ars-section">
@@ -91,6 +91,7 @@
 </template>
 
 <script setup lang="ts">
+import { useTallSticky } from '../composables/useTallSticky';
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { IonIcon } from '@ionic/vue';
@@ -193,6 +194,8 @@ onMounted(async () => {
     relayLoaded.value = true;
   }
 });
+const stickyEl = ref<HTMLElement | null>(null);
+useTallSticky(stickyEl);
 </script>
 
 <style scoped>
@@ -207,10 +210,7 @@ onMounted(async () => {
     border: 0 !important; background: none !important; padding: 0 !important;
     display: flex; flex-direction: column; gap: 12px;
     position: sticky; top: 16px;
-    /* Taller than the viewport: scroll on its own, or the bottom card is unreachable. */
-    max-height: calc(100dvh - 120px); overflow-y: auto; scrollbar-width: thin;
   }
-  .ars-sticky > * { flex-shrink: 0; }
 }
 
 @media (min-width: 1024px) { .app-right-sidebar { width: 272px; } }

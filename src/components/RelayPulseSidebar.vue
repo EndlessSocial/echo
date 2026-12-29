@@ -1,6 +1,6 @@
 <template>
   <aside class="rps" :aria-label="$ui('Relay pulse')">
-    <div class="rps-sticky">
+    <div ref="stickyEl" class="rps-sticky">
     <section class="rps-card">
       <header class="rps-head">
         <span class="rps-beat"><svg viewBox="0 0 24 24" fill="none" aria-hidden="true"><path d="M3 12h4l2-6 4 12 2-6h6" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/></svg></span>
@@ -58,7 +58,8 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted } from 'vue';
+import { useTallSticky } from '../composables/useTallSticky';
+import { ref, computed, onMounted } from 'vue';
 import { useRelayStatsStore } from '../stores/relayStatsStore';
 import { useRouter } from 'vue-router';
 import { useRelayPulse, timeAgo } from '../composables/useRelayPulse';
@@ -79,6 +80,8 @@ const healthCopy = computed(() => ({
   offline: 'No relay or peers reachable. You can keep reading what is already stored on this device.',
   checking: 'Checking the relay and peer connections…',
 }[status.value]));
+const stickyEl = ref<HTMLElement | null>(null);
+useTallSticky(stickyEl);
 </script>
 
 <style scoped>
@@ -89,9 +92,7 @@ const healthCopy = computed(() => ({
   .rps-sticky {
     display: flex; flex-direction: column; gap: 12px;
     position: sticky; top: 16px; min-height: calc(100vh - 150px);
-    max-height: calc(100dvh - 120px); overflow-y: auto; scrollbar-width: thin;
   }
-  .rps-sticky > * { flex-shrink: 0; }
   .rps-sticky > .rps-card:first-child { flex: 1; }
 }
 @media (min-width: 1024px) { .rps { width: 272px; } }
