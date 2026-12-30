@@ -394,10 +394,9 @@
         </main>
 
         <!-- ── RIGHT SIDEBAR ─────────────────────────────────────────── -->
-        <AppRightSidebar v-if="activeTab !== 'chat'" :compact="activeTab === 'home'" />
+        <AppRightSidebar v-if="activeTab !== 'chat'" />
 
       </div>
-      <HomeRelayFooter v-if="activeTab === 'home'" />
     </ion-content>
 
     <!-- Moderation onboarding modal (unchanged) -->
@@ -527,7 +526,6 @@ const AppRightSidebar  = defineAsyncComponent(() => import('../components/AppRig
 const RelaySheet       = defineAsyncComponent(() => import('../components/RelaySheet.vue'));
 import BottomNav from '../components/BottomNav.vue';
 import AppTopNav from '../components/AppTopNav.vue';
-import HomeRelayFooter from '../components/HomeRelayFooter.vue';
 import { useRelayPulse } from '../composables/useRelayPulse';
 import { useNavStore } from '../stores/navStore';
 
@@ -1958,9 +1956,7 @@ if (typeof window !== 'undefined') {
   .hp-root--landing :deep(.ars-row) { padding-left: 0; padding-right: 0; }
   .hp-root--landing :deep(.ars-row:hover) { background: none; }
   .hp-root--landing :deep(.ars-row:hover :is(.ars-name, .ars-topic__label)) { text-decoration: underline; text-underline-offset: 3px; }
-  .hp-root--landing :deep(.rps-health),
-  .hp-root--landing :deep(.rps-stats:not(.rps-stats--content)) { display: none; }
-  .hp-root--landing :deep(.rps-stats--content) { margin-top: 4px; padding-top: 0; border-top: 0; }
+  .hp-root.hp-root--landing.page-layout :deep(.rps-card.rps-health) { border-top: 1px solid var(--app-border-strong) !important; padding: 18px 0 2px !important; margin-top: 6px; }
   .hp-root--landing :deep(.rps-sticky) { min-height: 0; }
   .hp-root--landing :deep(.rps-head h2),
   .hp-root--landing :deep(.ars-header h2) { font-size: 19px; }

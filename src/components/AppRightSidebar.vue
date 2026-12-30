@@ -60,7 +60,7 @@
     </section>
 
     <!-- Posts this week (relay-wide, from /api/stats/daily) -->
-    <section v-if="weekly && !compact" class="ars-section">
+    <section v-if="weekly" class="ars-section">
       <header class="ars-header">
         <h2>{{ $ui("Posts this week") }}</h2>
         <span class="ars-pill">{{ weekly.total.toLocaleString() }}</span>
@@ -69,7 +69,7 @@
     </section>
 
     <!-- About this relay -->
-    <section v-if="!compact" class="ars-section ars-about">
+    <section class="ars-section ars-about">
       <div class="ars-about-row">
         <div class="ars-about-text">
           <h2>{{ $ui("About this relay") }}</h2>
@@ -106,7 +106,6 @@ import LineChart from './LineChart.vue';
 import { useRelayStatsStore } from '../stores/relayStatsStore';
 import { useBitStore } from '../stores/bitStore';
 
-defineProps<{ compact?: boolean }>();
 const router = useRouter();
 const relayStats = useRelayStatsStore();
 onMounted(() => { void relayStats.loadDaily(); });
