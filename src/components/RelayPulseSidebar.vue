@@ -58,7 +58,7 @@
 </template>
 
 <script setup lang="ts">
-import { useTallSticky } from '../composables/useTallSticky';
+import { useFitColumn } from '../composables/useFitColumn';
 import { ref, computed, onMounted } from 'vue';
 import { useRelayStatsStore } from '../stores/relayStatsStore';
 import { useRouter } from 'vue-router';
@@ -81,7 +81,7 @@ const healthCopy = computed(() => ({
   checking: 'Checking the relay and peer connections…',
 }[status.value]));
 const stickyEl = ref<HTMLElement | null>(null);
-useTallSticky(stickyEl);
+useFitColumn(stickyEl, 6);
 </script>
 
 <style scoped>
@@ -91,7 +91,7 @@ useTallSticky(stickyEl);
   .rps { display: block; border: 0 !important; background: none !important; flex-shrink: 0; width: 272px; align-self: stretch; }
   .rps-sticky {
     display: flex; flex-direction: column; gap: 12px;
-    position: sticky; top: 16px; min-height: calc(100vh - 150px);
+    position: sticky; top: 16px; min-height: var(--fit-height, 0); max-height: var(--fit-height, none); overflow: hidden;
   }
   .rps-sticky > .rps-card:first-child { flex: 1; }
 }
@@ -157,5 +157,15 @@ useTallSticky(stickyEl);
 .rps-health__sub { margin: 0; font-size: 11.5px; line-height: 1.5; color: var(--app-text-muted); }
 </style>
 <style>
+/* Fit steps (useFitColumn): spacing first, then rows. */
+.rps-sticky[data-fit~="1"] .rps-feed { gap: 15px; }
+.rps-sticky[data-fit~="1"] .rps-sep { margin-top: 12px; margin-bottom: 12px; }
+.rps-sticky[data-fit~="2"] .rps-feed { gap: 8px; }
+.rps-sticky[data-fit~="2"] .rps-stats--content { margin-top: 8px; padding-top: 8px; }
+.rps-sticky[data-fit~="2"] .rps-health__sub { display: none; }
+.rps-sticky[data-fit~="3"] .rps-feed li:nth-child(n+5) { display: none; }
+.rps-sticky[data-fit~="4"] .rps-feed li:nth-child(n+3) { display: none; }
+.rps-sticky[data-fit~="5"] :is(.rps-sep, .rps-head--sub, .rps-feed, .rps-empty) { display: none; }
+.rps-sticky[data-fit~="6"] :is(.rps-stats--content, .rps-health) { display: none; }
 html.dark .rps .rps-card { border: 1px solid #2b332f !important; }
 </style>

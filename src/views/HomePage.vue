@@ -41,7 +41,8 @@
     <!-- Desktop top bar (hidden on phones, which keep the header above and the bottom nav) -->
     <AppTopNav :total-unread="totalUnread" @open-relay="relaySheetOpen = true" />
 
-    <ion-content class="ambient-page" :scroll-events="true" @ionScroll="handleScroll">
+    <!-- Home tab: the page itself never scrolls, only the post list (.hp-scroll) does. -->
+    <ion-content class="ambient-page" :class="{ 'hp-fixed': activeTab === 'home' }" :scroll-y="activeTab !== 'home'" :scroll-events="true" @ionScroll="handleScroll" @wheel.passive="forwardWheel">
       <BurstOverlay />
       <div v-if="activeTab === 'home'" class="hp-hero">
         <h1>{{ $ui("Your community, in real time.") }}</h1>
@@ -61,27 +62,6 @@
           <!-- FEED TAB -->
           <div v-if="activeTab === 'home'" class="home-tab">
 
-            <!-- Tutorial card -->
-            <section v-if="tutorialVisible" class="tutorial-card surface-card">
-              <div class="tutorial-card__header">
-                <span class="tutorial-card__eyebrow">{{ $ui("Quick tour") }}</span>
-                <button class="tutorial-card__dismiss" @click="skipTutorial">{{ $ui("Skip") }}</button>
-              </div>
-              <div class="tutorial-card__body">
-                <p class="tutorial-card__step">{{ $ui("Step") }} {{ tutorialStep + 1 }} {{ $ui("of") }} {{ tutorialSteps.length }}</p>
-                <h3>{{ $ui(currentTutorialStep.title) }}</h3>
-                <p>{{ $ui(currentTutorialStep.body) }}</p>
-                <ul class="tutorial-card__list">
-                  <li v-for="item in currentTutorialStep.bullets" :key="item">{{ item }}</li>
-                </ul>
-              </div>
-              <div class="tutorial-card__actions">
-                <button class="tutorial-card__secondary" @click="previousTutorialStep">{{ $ui("Back") }}</button>
-                <button class="tutorial-card__primary" @click="nextTutorialStep">
-                  {{ tutorialStep === tutorialSteps.length - 1 ? $ui("Finish") : $ui("Next") }}
-                </button>
-              </div>
-            </section>
 
             <!-- How the polls you voted in turned out, once they end -->
             <ResultsRecap />
@@ -121,20 +101,18 @@
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none"><circle cx="11" cy="11" r="8" stroke="currentColor" stroke-width="2"/><path d="M21 21l-4.35-4.35" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg> {{ $ui("Explore") }} </button>
                 <button class="scope-pill" :class="{ active: feedScope === 'nearby' }" @click="setScope('nearby')">
                   <svg viewBox="0 0 24 24" width="13" height="13" fill="none"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="10" r="2.5" stroke="currentColor" stroke-width="2"/></svg> {{ $ui("Nearby") }} </button>
-                <span class="feed-pills-divider"></span>
+              </div>
+              <!-- Mobile row 2: topic + order -->
+              <div class="feed-pills-row feed-pills-row--sort">
+                <label class="scope-pill scope-pill--select" :class="{ active: selectedCategory !== 'all' }">
+                  <select :value="selectedCategory" :aria-label="$ui('Topic')" @change="selectCategory(($event.target as HTMLSelectElement).value)">
+                    <option value="all">{{ $ui("All topics") }}</option>
+                    <option v-for="cat in VISIBLE_CATEGORIES" :key="'mp-' + cat.id" :value="cat.id">{{ $ui(cat.label) }}</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" fill="none" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </label>
                 <button class="scope-pill" :class="{ active: feedMode === 'for-you' }" @click="setFeedMode('for-you')">{{ $ui("✦ For You") }}</button>
                 <button class="scope-pill" :class="{ active: feedMode === 'latest' }"  @click="setFeedMode('latest')">{{ $ui("Latest") }}</button>
-              </div>
-              <!-- Mobile row 2: category pills -->
-              <div class="feed-pills-row feed-cat-pills-row">
-                <button class="scope-pill" :class="{ active: selectedCategory === 'all' }" @click="selectCategory('all')">{{ $ui("All") }}</button>
-                <button
-                  v-for="cat in VISIBLE_CATEGORIES"
-                  :key="'mp-' + cat.id"
-                  class="scope-pill"
-                  :class="{ active: selectedCategory === cat.id }"
-                  @click="selectCategory(cat.id)"
-                >{{ $ui(cat.label) }}</button>
               </div>
             </div>
 
@@ -225,6 +203,29 @@
             </div>
 
             <!-- Category pills: mobile uses mobile-top-strip__cats, tablet+ uses sidebar -->
+
+            <div ref="feedScrollEl" class="hp-scroll ion-content-scroll-host">
+            <!-- Tutorial card -->
+            <section v-if="tutorialVisible" class="tutorial-card surface-card">
+              <div class="tutorial-card__header">
+                <span class="tutorial-card__eyebrow">{{ $ui("Quick tour") }}</span>
+                <button class="tutorial-card__dismiss" @click="skipTutorial">{{ $ui("Skip") }}</button>
+              </div>
+              <div class="tutorial-card__body">
+                <p class="tutorial-card__step">{{ $ui("Step") }} {{ tutorialStep + 1 }} {{ $ui("of") }} {{ tutorialSteps.length }}</p>
+                <h3>{{ $ui(currentTutorialStep.title) }}</h3>
+                <p>{{ $ui(currentTutorialStep.body) }}</p>
+                <ul class="tutorial-card__list">
+                  <li v-for="item in currentTutorialStep.bullets" :key="item">{{ item }}</li>
+                </ul>
+              </div>
+              <div class="tutorial-card__actions">
+                <button class="tutorial-card__secondary" @click="previousTutorialStep">{{ $ui("Back") }}</button>
+                <button class="tutorial-card__primary" @click="nextTutorialStep">
+                  {{ tutorialStep === tutorialSteps.length - 1 ? $ui("Finish") : $ui("Next") }}
+                </button>
+              </div>
+            </section>
 
             <!-- Short intro: what makes Echo different, above the feed -->
             <div v-if="!introDismissed" class="echo-intro surface-card">
@@ -353,6 +354,7 @@
                 <button class="empty-state-btn empty-state-btn--ghost" @click="activeTab = 'create'">
                   <ion-icon :icon="addCircleOutline"></ion-icon> {{ $ui("Create the first poll") }} </button>
               </div>
+            </div>
             </div>
           </div>
 
@@ -1132,6 +1134,17 @@ function handleScroll(event: CustomEvent) {
   lastScrollTop = scrollTop;
 }
 
+// Home keeps its chrome in place, so undo a header another tab scrolled away.
+watch(() => activeTab.value, () => { isHeaderHidden.value = false; lastScrollTop = 0; });
+
+const feedScrollEl = ref<HTMLElement | null>(null);
+// The post list is the only scroller: a wheel over the side columns or margins still moves it.
+function forwardWheel(event: WheelEvent) {
+  const list = feedScrollEl.value;
+  if (!list || event.ctrlKey || list.contains(event.target as Node)) return;
+  list.scrollBy({ top: event.deltaY * (event.deltaMode === 1 ? 16 : 1) });
+}
+
 function flushNewContent() {
   postStore.flushNewPosts?.();
   pollStore.flushNewPolls?.();
@@ -1836,8 +1849,9 @@ if (typeof window !== 'undefined') {
     gap: 20px;
     width: min(1320px, calc(100% - 64px));
     margin: 0 auto;
-    padding: 32px 0 80px;
+    padding: 32px 0 16px;
   }
+  .hp-root .main-content:not(.main-content--chat) { margin-bottom: 64px; }
   .hp-root.hp-root--chat.page-layout { padding-bottom: 24px; }
   /* Feed column sits straight on the page, no outer glass box */
   .hp-root .main-content {
@@ -1942,7 +1956,7 @@ if (typeof window !== 'undefined') {
   .hp-hero__relay--offline .hp-hero__dot { background: var(--app-danger); }
 
   .hp-root.hp-root--landing.page-layout {
-    gap: 0; margin: 18px auto 40px; padding: 22px 20px;
+    gap: 0; margin: 18px auto 16px; padding: 22px 20px 0; --fit-gap: 28;
     border: 1px solid var(--app-border-strong); border-radius: 22px;
   }
   /* Selectors here are deliberately doubled up: the html.dark skin sets borders with !important. */
@@ -1957,7 +1971,7 @@ if (typeof window !== 'undefined') {
   .hp-root--landing :deep(.ars-row:hover) { background: none; }
   .hp-root--landing :deep(.ars-row:hover :is(.ars-name, .ars-topic__label)) { text-decoration: underline; text-underline-offset: 3px; }
   .hp-root.hp-root--landing.page-layout :deep(.rps-card.rps-health) { border-top: 1px solid var(--app-border-strong) !important; padding: 18px 0 2px !important; margin-top: 6px; }
-  .hp-root--landing :deep(.rps-sticky) { min-height: 0; }
+  .hp-root.hp-root--landing :deep(.rps-sticky.rps-sticky) { min-height: 0; }
   .hp-root--landing :deep(.rps-head h2),
   .hp-root--landing :deep(.ars-header h2) { font-size: 19px; }
   .hp-root--landing :deep(.ars-sticky) { gap: 22px; }
@@ -1977,6 +1991,8 @@ if (typeof window !== 'undefined') {
   .hp-root--landing .scope-tab:hover { border-color: var(--app-text-subtle); }
   .hp-root--landing .scope-tab.active { background: var(--app-accent); border-color: var(--app-accent); color: var(--app-on-accent); box-shadow: none; }
 
+}
+@media (min-width: 768px) {
   .hp-root--landing .feed-sort-row { display: flex; flex-wrap: wrap; gap: 10px; }
   .feed-sort-pill {
     position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 6px 18px; border-radius: 999px; cursor: pointer;
@@ -1999,4 +2015,49 @@ if (typeof window !== 'undefined') {
   .hp-root--landing .feed-scope-tabs { flex-wrap: wrap; gap: 8px; }
   .hp-root--landing .scope-tab { padding: 8px 13px; font-size: 13.5px; }
 }
+
+/* ── Home tab: everything stays put at every screen size; only the post list scrolls ── */
+.hp-fixed::part(scroll) { display: flex; flex-direction: column; }
+.hp-fixed .hp-hero { flex-shrink: 0; }
+.hp-fixed .hp-root.hp-root--landing.page-layout { display: flex; flex: 1 1 0; min-height: 0; box-sizing: border-box; align-items: stretch; }
+.hp-fixed .hp-root.hp-root--landing.page-layout .main-content.main-content {
+  display: flex; flex-direction: column; min-height: 0; margin-bottom: 0; overflow: hidden !important; align-self: stretch;
+}
+.hp-fixed .home-tab { display: flex; flex-direction: column; flex: 1 1 0; min-height: 0; }
+.hp-fixed .home-tab > * { flex-shrink: 0; }
+.hp-fixed .home-tab > .hp-scroll {
+  flex: 1 1 0; min-height: 0; overflow-x: hidden; overflow-y: auto; overscroll-behavior: contain;
+  scrollbar-width: thin; scrollbar-color: var(--app-border-strong) transparent;
+}
+@media (max-width: 767px) {
+  .hp-fixed .hp-root.hp-root--landing.page-layout { padding-bottom: 0; }
+  /* Clear the floating bottom nav at the end of the list */
+  .hp-fixed .home-tab > .hp-scroll { padding-bottom: calc(76px + env(safe-area-inset-bottom)); }
+  /* Pills fit the width instead of scrolling sideways */
+  .hp-fixed .feed-pills-row { overflow: hidden; }
+  .hp-fixed .feed-pills-row .scope-pill { flex: 1 1 auto; min-width: 0; justify-content: center; padding-inline: 6px; overflow: hidden; text-overflow: ellipsis; }
+  .hp-fixed .feed-pills-row--sort { padding-top: 0; }
+  .hp-fixed .feed-pills-row .scope-pill--select { position: relative; padding: 0; }
+  .hp-root.hp-root--landing.page-layout .scope-pill--select select {
+    appearance: none; -webkit-appearance: none; width: 100%; background: none !important; border: 0; outline: 0;
+    color: inherit; font: inherit; padding: 5px 28px 5px 12px;
+  }
+  .scope-pill--select select option { color: #111; }
+  .scope-pill--select svg { position: absolute; right: 10px; pointer-events: none; }
+}
+@media (max-width: 379px) { .hp-fixed .feed-pills-row .scope-pill > svg:first-child { display: none; } }
+@media (min-width: 768px) {
+  .hp-fixed .home-tab > .hp-scroll { padding-right: 6px; margin-right: -6px; padding-bottom: 20px; box-sizing: border-box; }
+}
+@media (min-width: 768px) and (max-width: 1023px) {
+  .hp-fixed :is(.desktop-cat-strip, .desktop-tag-strip, .net-seg) { display: none; } /* the topic picker and sort pills cover these */
+  .hp-fixed :deep(.rps) { display: none; } /* two side columns leave the posts under 200px here */
+  .hp-fixed .feed-toolbar.feed-toolbar--desktop { flex-direction: column; align-items: flex-start; gap: 10px; }
+}
+@media (min-width: 1024px) and (max-height: 760px) {
+  .hp-hero { padding-top: 12px; }
+  .hp-hero h1 { font-size: 22px; }
+  .hp-root.hp-root--landing.page-layout { margin-top: 10px; margin-bottom: 10px; padding-top: 14px; --fit-gap: 20; }
+}
+@media (min-width: 1024px) and (max-height: 560px) { .hp-hero { display: none; } }
 </style>

@@ -53,12 +53,13 @@ const relaySheetOpen = ref(false);
     gap: 20px;
     width: min(1320px, calc(100% - 32px));
     margin: 0 auto;
-    padding: 20px 0 80px;
+    padding: 20px 0 16px;
   }
   .dps-main {
     flex: 1;
     min-width: 0;
     padding: 28px 32px;
+    margin-bottom: 64px; /* here, not on .dps-root, so the pinned side columns never get pushed up */
     border-radius: var(--app-radius-lg);
     /* No overflow:hidden — it clips Teleported burst overlays */
   }

@@ -91,7 +91,7 @@
 </template>
 
 <script setup lang="ts">
-import { useTallSticky } from '../composables/useTallSticky';
+import { useFitColumn } from '../composables/useFitColumn';
 import { ref, computed, onMounted } from 'vue';
 import { useRouter } from 'vue-router';
 import { IonIcon } from '@ionic/vue';
@@ -195,7 +195,7 @@ onMounted(async () => {
   }
 });
 const stickyEl = ref<HTMLElement | null>(null);
-useTallSticky(stickyEl);
+useFitColumn(stickyEl, 8);
 </script>
 
 <style scoped>
@@ -209,7 +209,7 @@ useTallSticky(stickyEl);
   .ars-sticky {
     border: 0 !important; background: none !important; padding: 0 !important;
     display: flex; flex-direction: column; gap: 12px;
-    position: sticky; top: 16px;
+    position: sticky; top: 16px; max-height: var(--fit-height, none); overflow: hidden;
   }
 }
 
@@ -286,6 +286,23 @@ useTallSticky(stickyEl);
 .ars-about-link { font-size: 12.5px; }
 </style>
 <style>
+/* Fit steps (useFitColumn): spacing first, then text, then rows, then sections. */
+.app-right-sidebar .ars-sticky[data-fit~="1"] { gap: 12px; }
+.ars-sticky[data-fit~="1"] .ars-row { padding-top: 5px; padding-bottom: 5px; }
+.ars-sticky[data-fit~="1"] :is(.lc-svg, .lc-y) { height: 96px; }
+.ars-sticky[data-fit~="2"] .ars-avatar { width: 36px; height: 36px; font-size: 15px; }
+.ars-sticky[data-fit~="2"] .ars-space .ars-info { line-height: 1.2; }
+.ars-sticky[data-fit~="2"] .ars-topic { padding-top: 3px; padding-bottom: 3px; }
+.ars-sticky[data-fit~="2"] :is(.lc-svg, .lc-y) { height: 64px; }
+.ars-sticky[data-fit~="2"] .ars-about-link { display: none; } /* same target as "How it works" below it */
+.ars-sticky[data-fit~="3"] .ars-desc { display: none; }
+.ars-sticky[data-fit~="3"] .ars-about-text p { display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical; overflow: hidden; }
+.ars-sticky[data-fit~="4"] .ars-about-text p { display: none; }
+.ars-sticky[data-fit~="4"] :is(.lc-svg, .lc-y) { height: 44px; }
+.ars-sticky[data-fit~="5"] .ars-row:nth-child(n+4) { display: none; }
+.ars-sticky[data-fit~="6"] .ars-section:has(.lc) { display: none; }
+.ars-sticky[data-fit~="7"] .ars-about { display: none; }
+.ars-sticky[data-fit~="8"] .ars-section:nth-of-type(2) { display: none; }
 html.dark .app-right-sidebar .ars-section { border: 1px solid #2b332f !important; }
 html.dark .app-right-sidebar.app-right-sidebar, html.dark .app-right-sidebar .ars-sticky { border: 0 !important; background: transparent !important; background-image: none !important; box-shadow: none !important; }
 .ars-info-links { display: flex; flex-wrap: wrap; gap: 4px 12px; margin-top: 8px; font-size: 12px; }
