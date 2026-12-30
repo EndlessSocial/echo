@@ -12,11 +12,12 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run check:locales
       - run: npm run typecheck
+      - run: npm ci --prefix relay-server --ignore-scripts
       - run: npm test
       - run: npm run test:coordination
       - run: npm run test:csp
@@ -40,16 +41,16 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
-          java-version: '17'
+          java-version: '21'
           cache: gradle
       - uses: android-actions/setup-android@v3
         with:
-          packages: 'platform-tools platforms;android-34 build-tools;34.0.0'
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
       - run: npm ci
       - run: npm run cap:sync
       - run: npm run verify:build

@@ -133,7 +133,7 @@ Echo is meant to be harder to censor and tamper with. It isn't unbreakable, and 
 
 ## Run it locally
 
-You'll need Node 20 or newer.
+You'll need Node 24 or newer.
 
 ```bash
 npm install
@@ -172,13 +172,14 @@ Anyone can also change the relay URLs at runtime in Settings, and the choice is 
 ```bash
 npm run dev       # dev server
 npm run build     # production build
+npm ci --prefix relay-server --ignore-scripts  # once before running the tests
 npm test          # test suite
 npm run lint      # lint, with auto-fix
 ```
 
 ## Desktop and Android
 
-The desktop app is the same code wrapped with [Tauri v2](https://tauri.app) (`src-tauri/`). It uses whichever relays you've configured.
+Desktop builds require Rust 1.92 or newer. The desktop app is the same code wrapped with [Tauri v2](https://tauri.app) (`src-tauri/`). It uses whichever relays you've configured.
 
 ```bash
 npm run desktop:dev       # dev window
@@ -187,7 +188,7 @@ npm run desktop:build     # release build and installers
 
 Linux builds need `webkit2gtk-4.1`, `libsoup-3.0` and Rust. Windows and macOS installers have to be built on those systems. The Windows installer is produced by [`release-windows.yml`](.github/workflows/release-windows.yml) whenever a `v*` tag is pushed, and it lands on the [Releases page](https://github.com/EndlessSocial/echo/releases), the only official place to download it.
 
-The Android app uses [Capacitor](https://capacitorjs.com). `npm run cap:android` builds the web bundle, syncs it into `android/` and opens Android Studio.
+Android builds require JDK 21 and Android SDK 37. The minimum device version is Android 8.0 (API 26). The Android app uses [Capacitor 9](https://capacitorjs.com). `npm run cap:android` builds the web bundle, syncs it into `android/` and opens Android Studio.
 
 ### Code signing policy
 

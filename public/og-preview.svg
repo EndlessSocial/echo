@@ -5,13 +5,13 @@
       <stop offset="100%" stop-color="#333333"/>
     </linearGradient>
     <linearGradient id="accent" x1="0" y1="0" x2="1" y2="0">
-      <stop offset="0%" stop-color="#ff7a70"/>
-      <stop offset="100%" stop-color="#ff3a2c"/>
+      <stop offset="0%" stop-color="#3dff7a"/>
+      <stop offset="100%" stop-color="#1f9e4b"/>
     </linearGradient>
   </defs>
   <rect width="1200" height="630" fill="url(#bg)"/>
-  <circle cx="1040" cy="120" r="220" fill="#ff6055" opacity="0.12"/>
-  <circle cx="120" cy="540" r="180" fill="#ff7a70" opacity="0.10"/>
+  <circle cx="1040" cy="120" r="220" fill="#3dff7a" opacity="0.12"/>
+  <circle cx="120" cy="540" r="180" fill="#3dff7a" opacity="0.10"/>
 
   <text x="90" y="270" font-family="'Segoe UI', Arial, sans-serif" font-size="88" font-weight="700" fill="#f8fafc">Echo</text>
   <rect x="92" y="300" width="360" height="8" rx="4" fill="url(#accent)"/>
@@ -20,13 +20,21 @@
   <text x="90" y="415" font-family="'Segoe UI', Arial, sans-serif" font-size="34" fill="#cbd5e1">No single company controls your vote.</text>
 
   <g font-family="'Segoe UI', Arial, sans-serif" font-size="22" fill="#94a3b8">
-    <circle cx="100" cy="480" r="5" fill="#ff7a70"/>
+    <circle cx="100" cy="480" r="5" fill="#3dff7a"/>
     <text x="118" y="488">Signed &amp; tamper-evident</text>
 
-    <circle cx="380" cy="480" r="5" fill="#ff7a70"/>
+    <circle cx="380" cy="480" r="5" fill="#3dff7a"/>
     <text x="398" y="488">Peer-replicated</text>
 
-    <circle cx="600" cy="480" r="5" fill="#ff7a70"/>
+    <circle cx="600" cy="480" r="5" fill="#3dff7a"/>
     <text x="618" y="488">No signup to vote</text>
   </g>
+  <!-- Green Bit --><g transform="translate(825 155) scale(24)"><g shape-rendering="crispEdges">
+    <path fill="#3dff7a" d="M2 0h2v1h1v2h2V1h1V0h2v1h2v7h-1v2H9V9H8v1H4V9H3v1H1V8H0V3h1V1h1Z"/>
+    <path fill="white" d="M2 1h2v2H2zM8 1h2v2H8z"/>
+    <path fill="black" d="M2 2h1v1H2zM8 2h1v1H8zM3 6h1v1H3zM8 6h1v1H8zM4 7h4v1H4z"/>
+    <path fill="#ff8fb3" d="M1 5h2v1H1zM9 5h2v1H9z"/>
+    <path fill="#1f9e4b" d="M1 10h2v1H1zM9 10h2v1H9z"/>
+    <path fill="#ffd84a" d="M11 0h1v1h-1z"/>
+  </g></g><!-- end Bit -->
 </svg>

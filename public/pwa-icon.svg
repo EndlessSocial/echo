@@ -1,10 +1,12 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 512 512" width="512" height="512">
-  <title>Echo app icon</title>
-  <rect width="512" height="512" rx="96" fill="#1a1a1a"/>
-  <g fill="#ff7a70">
-    <rect x="120" y="300" width="56" height="112" rx="12"/>
-    <rect x="228" y="220" width="56" height="192" rx="12"/>
-    <rect x="336" y="140" width="56" height="272" rx="12"/>
-  </g>
-  <circle cx="256" cy="96" r="28" fill="#ff7a70"/>
+<svg xmlns="http://www.w3.org/2000/svg" width="512" height="512" viewBox="0 0 16 16">
+  <title>Echo ? Green Bit</title>
+  <rect width="16" height="16" rx="3.5" fill="#09110f"/>
+  <g transform="translate(2 2)"><g shape-rendering="crispEdges">
+    <path fill="#3dff7a" d="M2 0h2v1h1v2h2V1h1V0h2v1h2v7h-1v2H9V9H8v1H4V9H3v1H1V8H0V3h1V1h1Z"/>
+    <path fill="white" d="M2 1h2v2H2zM8 1h2v2H8z"/>
+    <path fill="black" d="M2 2h1v1H2zM8 2h1v1H8zM3 6h1v1H3zM8 6h1v1H8zM4 7h4v1H4z"/>
+    <path fill="#ff8fb3" d="M1 5h2v1H1zM9 5h2v1H9z"/>
+    <path fill="#1f9e4b" d="M1 10h2v1H1zM9 10h2v1H9z"/>
+    <path fill="#ffd84a" d="M11 0h1v1h-1z"/>
+  </g></g>
 </svg>
