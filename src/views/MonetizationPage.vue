@@ -26,7 +26,7 @@
             <p class="status">
               <template v-if="loading">{{ $ui("Counting your views…") }}</template>
               <template v-else-if="eligible">{{ $ui("You meet every goal. You'll qualify when payouts open.") }}</template>
-              <template v-else>{{ Math.max(0, VIEW_GOAL - totalViews).toLocaleString() }} {{ $ui("views to go. Payouts aren't open yet; what you build now counts.") }}</template>
+              <template v-else>{{ Math.max(0, VIEW_GOAL - totalViews).toLocaleString() }} {{ $ui("views to go. Monetization is an upcoming feature; what you build now counts.") }}</template>
             </p>
             <p v-if="partial" class="muted small">{{ $ui("Only your most recent content is counted here.") }}</p>
 
@@ -84,7 +84,7 @@
               <div><dt>{{ $ui("Memberships") }}</dt><dd>{{ $ui("Monthly access to your private communities.") }}</dd></div>
               <div><dt>{{ $ui("Referrals") }}</dt><dd>{{ $ui("A bonus for active members you bring to Echo.") }}</dd></div>
             </dl>
-            <p class="muted small">{{ $ui("None of these pay yet. Goals, rates, payment providers and regions are not final and may change before launch.") }}</p>
+            <p class="muted small"><strong>{{ $ui("Upcoming feature.") }}</strong> {{ $ui("Creator monetization is not finalized yet and nothing pays out today. Goals, rates, payment providers and regions may still change, but it is actively being built and is coming soon.") }}</p>
           </section>
         </div>
       </DesktopPageShell>
@@ -103,8 +103,7 @@ import type { CreatorItem } from '../services/creatorStatsService';
 interface Goal { label: string; value: number; target: number }
 
 // Placeholder thresholds, mostly views-based. Not final.
-const VIEW_GOAL = 10000;
-const KARMA_GOAL = 500;
+const VIEW_GOAL = 100000;
 const INVITE_GOAL = 5;
 
 const router = useRouter();
@@ -130,7 +129,6 @@ onIonViewWillEnter(async () => {
 
 const goals = computed<Goal[]>(() => [
   { label: 'Views', value: totalViews.value, target: VIEW_GOAL },
-  { label: 'Karma', value: userStore.currentUser?.karma ?? 0, target: KARMA_GOAL },
   { label: 'Invited members', value: invites.value, target: INVITE_GOAL },
 ]);
 const pct = (g: Goal) => Math.max(0, Math.min(100, (g.value / g.target) * 100));
@@ -191,7 +189,7 @@ h3 { font-size:17px;margin:0 0 6px; }
 .track { height:10px;margin:18px 0 10px;border-radius:999px;background:rgba(var(--app-ink-rgb),0.18);overflow:hidden; }
 .fill { height:100%;background:var(--app-accent);border-radius:999px;transition:width 600ms ease; }
 .status { font-size:14px;line-height:1.55;color:var(--app-text);margin:0; }
-.goals { display:grid;grid-template-columns:repeat(3,1fr);gap:12px;margin:22px 0 0; }
+.goals { display:grid;grid-template-columns:repeat(2,1fr);gap:12px;margin:22px 0 0; }
 .goal dt { font-size:12px;color:var(--app-text-muted); }
 .goal dd { margin:2px 0 0;font-size:20px;font-weight:700;color:var(--app-text);font-variant-numeric:tabular-nums; }
 .goal dd span { display:block;font-size:12px;font-weight:500;color:var(--app-text-muted); }
