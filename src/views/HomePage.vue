@@ -43,7 +43,14 @@
 
     <ion-content class="ambient-page" :scroll-events="true" @ionScroll="handleScroll">
       <BurstOverlay />
-      <div class="hp-root page-layout ambient-page__content" :class="{ 'hp-root--chat': activeTab === 'chat' }">
+      <div v-if="activeTab === 'home'" class="hp-hero">
+        <h1>{{ $ui("Your community, in real time.") }}</h1>
+        <p>{{ $ui("Explore public posts and verifiable polls.") }}</p>
+        <button class="hp-hero__relay" :class="`hp-hero__relay--${heroRelayStatus}`" @click="relaySheetOpen = true">
+          <span class="hp-hero__dot"></span>{{ heroRelayName }} <em>{{ $ui(heroRelayStatus === 'healthy' ? 'connected' : heroRelayStatus === 'degraded' ? 'degraded' : heroRelayStatus === 'offline' ? 'disconnected' : 'connecting…') }}</em>
+        </button>
+      </div>
+      <div class="hp-root page-layout ambient-page__content" :class="{ 'hp-root--chat': activeTab === 'chat', 'hp-root--landing': activeTab === 'home' }">
 
         <!-- ── LEFT: relay pulse (desktop only) ─────────────────────── -->
         <RelayPulseSidebar v-if="activeTab !== 'chat'" @open-relay="relaySheetOpen = true" />
@@ -144,6 +151,18 @@
                   <button class="scope-tab" :class="{ active: feedScope === 'nearby' }" @click="setScope('nearby')">
                     <svg viewBox="0 0 24 24" width="14" height="14" fill="none" aria-hidden="true"><path d="M12 22s7-6.2 7-12a7 7 0 10-14 0c0 5.8 7 12 7 12z" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><circle cx="12" cy="10" r="2.5" stroke="currentColor" stroke-width="2"/></svg> {{ $ui("Nearby") }} </button>
                 </div>
+              </div>
+              <div class="feed-sort-row">
+                <label class="feed-sort-pill feed-sort-pill--select" :class="{ active: selectedCategory !== 'all' }">
+                  <select :value="selectedCategory" :aria-label="$ui('Topic')" @change="selectCategory(($event.target as HTMLSelectElement).value)">
+                    <option value="all">{{ $ui("All topics") }}</option>
+                    <option v-for="cat in VISIBLE_CATEGORIES" :key="'sel-' + cat.id" :value="cat.id">{{ $ui(cat.label) }}</option>
+                  </select>
+                  <svg viewBox="0 0 24 24" fill="none" width="12" height="12" aria-hidden="true"><path d="M6 9l6 6 6-6" stroke="currentColor" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>
+                </label>
+                <button class="feed-sort-pill" :class="{ active: feedMode === 'latest' && !pollsOnly }" @click="setFeedMode('latest')">{{ $ui("Latest") }}</button>
+                <button class="feed-sort-pill" :class="{ active: feedMode === 'for-you' && !pollsOnly }" @click="setFeedMode('for-you')">{{ $ui("Popular") }}</button>
+                <button class="feed-sort-pill" :class="{ active: pollsOnly }" @click="pollsOnly = !pollsOnly">{{ $ui("Polls") }}</button>
               </div>
             </div>
 
@@ -375,9 +394,10 @@
         </main>
 
         <!-- ── RIGHT SIDEBAR ─────────────────────────────────────────── -->
-        <AppRightSidebar v-if="activeTab !== 'chat'" />
+        <AppRightSidebar v-if="activeTab !== 'chat'" :compact="activeTab === 'home'" />
 
       </div>
+      <HomeRelayFooter v-if="activeTab === 'home'" />
     </ion-content>
 
     <!-- Moderation onboarding modal (unchanged) -->
@@ -507,6 +527,8 @@ const AppRightSidebar  = defineAsyncComponent(() => import('../components/AppRig
 const RelaySheet       = defineAsyncComponent(() => import('../components/RelaySheet.vue'));
 import BottomNav from '../components/BottomNav.vue';
 import AppTopNav from '../components/AppTopNav.vue';
+import HomeRelayFooter from '../components/HomeRelayFooter.vue';
+import { useRelayPulse } from '../composables/useRelayPulse';
 import { useNavStore } from '../stores/navStore';
 
 // ── New components ─────────────────────────────────────────────────────────
@@ -768,7 +790,10 @@ async function bootstrapChat() {
 
 // ── Feed mode & categories ─────────────────────────────────────────────────
 const feedMode = ref<'for-you' | 'latest'>('for-you');
-function setFeedMode(mode: 'for-you' | 'latest') { feedMode.value = mode; }
+function setFeedMode(mode: 'for-you' | 'latest') { feedMode.value = mode; pollsOnly.value = false; }
+// Desktop "Polls" pill: show only polls in the feed.
+const pollsOnly = ref(false);
+const { relayName: heroRelayName, status: heroRelayStatus } = useRelayPulse();
 
 function categoryFromRoute(): string {
   const raw   = route.query.category;
@@ -892,6 +917,7 @@ const combinedFeed = computed(() => {
   activeTagFilter.value;
   feedScope.value;
   feedMode.value;
+  pollsOnly.value;
   _rankDirty.value; // explicit re-rank trigger only
 
   const allPosts = postStore.sortedPosts
@@ -902,7 +928,7 @@ const combinedFeed = computed(() => {
 
   // Build current item map (always fresh so counts/votes update in-place)
   _rankedItems.clear();
-  for (const post of allPosts) {
+  if (!pollsOnly.value) for (const post of allPosts) {
     _rankedItems.set(`post-${post.id}`, { type: 'post' as const, data: post, createdAt: post.createdAt });
   }
   for (const poll of allPolls) {
@@ -1896,4 +1922,85 @@ if (typeof window !== 'undefined') {
 .sk-line--short { width: 35%; } .sk-line--mid { width: 70%; }
 @keyframes sk-pulse { 0%,100% { opacity: .06; } 50% { opacity: .14; } }
 @media (prefers-reduced-motion: reduce) { .sk-line { animation: none; } }
+
+/* ── Desktop landing layout (home tab): hero row + one framed 3-column panel ──── */
+.hp-hero, .feed-sort-row { display: none; }
+@media (min-width: 1024px) {
+  .hp-hero {
+    display: flex; align-items: baseline; gap: 24px;
+    width: min(1320px, calc(100% - 64px)); margin: 0 auto; padding: 26px 8px 0;
+  }
+  .hp-hero h1 { margin: 0; font-size: 31px; font-weight: 800; letter-spacing: -0.02em; color: var(--app-text); text-shadow: none; }
+  .hp-hero p { margin: 0; font-size: 16px; color: var(--app-text-muted); }
+  .hp-hero__relay {
+    margin-left: auto; display: inline-flex; align-items: center; gap: 8px; background: none; border: 0; cursor: pointer;
+    font: inherit; font-size: 15px; color: var(--app-text); padding: 0;
+  }
+  .hp-hero__relay em { font-style: normal; color: var(--app-text-muted); }
+  .hp-hero__dot { width: 9px; height: 9px; border-radius: 50%; background: var(--app-text-subtle); }
+  .hp-hero__relay--healthy em { color: var(--app-accent); }
+  .hp-hero__relay--healthy .hp-hero__dot { background: var(--app-accent); box-shadow: 0 0 8px rgba(var(--app-accent-rgb), .6); }
+  .hp-hero__relay--degraded .hp-hero__dot { background: var(--app-warning); }
+  .hp-hero__relay--offline .hp-hero__dot { background: var(--app-danger); }
+
+  .hp-root.hp-root--landing.page-layout {
+    gap: 0; margin: 18px auto 40px; padding: 22px 20px;
+    border: 1px solid var(--app-border-strong); border-radius: 22px;
+  }
+  /* Selectors here are deliberately doubled up: the html.dark skin sets borders with !important. */
+  .hp-root.hp-root--landing.page-layout .main-content.main-content {
+    padding: 0 22px !important; margin: 0 22px;
+    border-left: 1px solid var(--app-border) !important; border-right: 1px solid var(--app-border) !important;
+  }
+  .hp-root.hp-root--landing.page-layout :deep(.rps-card.rps-card),
+  .hp-root.hp-root--landing.page-layout :deep(.ars-section.ars-section) { background: none !important; border: 0 !important; border-radius: 0 !important; padding: 2px 0 !important; }
+  .hp-root--landing :deep(.rps-sep) { margin: 18px 0; }
+  .hp-root--landing :deep(.ars-row) { padding-left: 0; padding-right: 0; }
+  .hp-root--landing :deep(.ars-row:hover) { background: none; }
+  .hp-root--landing :deep(.ars-row:hover :is(.ars-name, .ars-topic__label)) { text-decoration: underline; text-underline-offset: 3px; }
+  .hp-root--landing :deep(.rps-health),
+  .hp-root--landing :deep(.rps-stats:not(.rps-stats--content)) { display: none; }
+  .hp-root--landing :deep(.rps-stats--content) { margin-top: 4px; padding-top: 0; border-top: 0; }
+  .hp-root--landing :deep(.rps-sticky) { min-height: 0; }
+  .hp-root--landing :deep(.rps-head h2),
+  .hp-root--landing :deep(.ars-header h2) { font-size: 19px; }
+  .hp-root--landing :deep(.ars-sticky) { gap: 22px; }
+
+  .hp-root--landing .net-head,
+  .hp-root--landing .net-composer,
+  .hp-root--landing .desktop-cat-strip,
+  .hp-root--landing .desktop-tag-strip,
+  .hp-root--landing .hp-greeting { display: none; }
+
+  .hp-root--landing .feed-toolbar--desktop { flex-direction: column; align-items: flex-start; gap: 12px; padding: 0 0 16px; }
+  .hp-root--landing .feed-scope-tabs { background: none; border: 0; padding: 0; gap: 12px; }
+  .hp-root--landing .scope-tab {
+    padding: 9px 20px; border-radius: 999px; border: 1px solid var(--app-border-strong);
+    font-size: 14.5px; font-weight: 700; color: var(--app-text);
+  }
+  .hp-root--landing .scope-tab:hover { border-color: var(--app-text-subtle); }
+  .hp-root--landing .scope-tab.active { background: var(--app-accent); border-color: var(--app-accent); color: var(--app-on-accent); box-shadow: none; }
+
+  .hp-root--landing .feed-sort-row { display: flex; flex-wrap: wrap; gap: 10px; }
+  .feed-sort-pill {
+    position: relative; display: inline-flex; align-items: center; gap: 6px; padding: 6px 18px; border-radius: 999px; cursor: pointer;
+    background: rgba(255,255,255,0.03); border: 1px solid var(--app-border); color: var(--app-text);
+    font: inherit; font-size: 13.5px; font-weight: 650; transition: background 120ms, border-color 120ms;
+  }
+  .feed-sort-pill:hover { border-color: var(--app-border-strong); }
+  .feed-sort-pill.active { background: var(--app-accent); border-color: var(--app-accent); color: var(--app-on-accent); }
+  /* The label is the pill; the select inside must not paint the dark skin's black field. */
+  .feed-sort-pill.feed-sort-pill--select { padding: 0; border-radius: 5px; }
+  .hp-root.hp-root--landing.page-layout .feed-sort-pill--select select {
+    appearance: none; -webkit-appearance: none; background: none !important; border: 0; outline: 0; cursor: pointer;
+    color: inherit; font: inherit; padding: 6px 32px 6px 18px;
+  }
+  .feed-sort-pill--select select option { color: #111; }
+  .feed-sort-pill--select svg { position: absolute; right: 12px; pointer-events: none; }
+}
+@media (min-width: 1024px) and (max-width: 1279px) {
+  .hp-root.hp-root--landing.page-layout .main-content.main-content { padding: 0 14px !important; margin: 0 14px; }
+  .hp-root--landing .feed-scope-tabs { flex-wrap: wrap; gap: 8px; }
+  .hp-root--landing .scope-tab { padding: 8px 13px; font-size: 13.5px; }
+}
 </style>
