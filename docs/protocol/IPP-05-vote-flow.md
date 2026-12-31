@@ -28,8 +28,8 @@ Before accepting a new vote for a poll, a client MUST check whether the current
 identity has already voted on that poll. Identity precedence for this check MUST
 be **pubkey-primary with deviceId fallback**: a stored vote record matches the
 current voter when the pubkeys match (both present) **or**, failing that, when the
-deviceIds match. This precedence MUST match the relay's `identityKey` construction
-(§3) so client and relay agree on "the same voter".
+deviceIds match. The deviceId fallback is local only: a relay MUST NOT use it (§3),
+because device ids are unproven and public, so one voter could block another.
 
 > **Current Implementation Note.** `VoteTrackerService.hasVoted` /
 > `getVoterIdentity` implement this (Phase 2). Legacy records carrying only a
@@ -40,7 +40,7 @@ deviceIds match. This precedence MUST match the relay's `identityKey` constructi
 For duplicate protection at the relay, a client MUST use a strict two-phase flow:
 
 1. **`/api/vote-authorize`** — the relay computes an `identityKey`
-   (`pollId:pubkey`, falling back to `pollId:deviceId`; for `requireLogin` polls,
+   (`pollId:pubkey`, the key that signed the request; for `requireLogin` polls,
    `pollId:oauth:provider:subject`), checks its vote registry and pending
    reservations, and — if the identity has not voted — issues a short-lived,
    HMAC-signed **reservation token**.
@@ -57,6 +57,13 @@ reopen the same authorization window.
 > `relay-server/relay-server-enhanced.js` (`reserveVoteSlot`, `commitVoteSlot`,
 > `handleVoteCommit`) using `VOTE_RESERVATION_SECRET` for the HMAC and an
 > in-memory `pendingVoteReservations` map with a persisted `voteRegistry`.
+
+### 3.1 Poll ownership
+
+Only the poll's author may register its policy. A relay MUST take the author from
+the poll record in the active namespace and MUST verify that record's
+`contentSignature` first (encrypted polls excepted: their author key is fixed by
+the write rules of [[IPP-03-domain-objects]] §2.1).
 
 ## 4. Single-relay trust limitation (normative scope statement)
 
@@ -96,7 +103,7 @@ reports across users.
 ## Conformance checklist
 
 - [ ] Local vote write (payload → block → persist → receipt) completes without network.
-- [ ] Duplicate-vote check uses pubkey-primary, deviceId-fallback precedence matching the relay's identityKey.
+- [ ] The local duplicate-vote check uses pubkey first, deviceId as fallback; the relay never uses a deviceId.
 - [ ] Vote uses two-phase authorize→confirm; both requests are integrity-sealed; relay fails closed; reservation persists across restart.
 - [ ] Single-relay vote bookkeeping is treated as a trust assumption, not a guarantee.
 - [ ] Clients cannot rely on a relay to forge/corrupt signed data (it cannot), but must assume it can censor/delay/double-authorize.

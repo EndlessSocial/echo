@@ -126,7 +126,7 @@ Echo is meant to be harder to censor and tamper with. It isn't unbreakable, and 
 - The anti-fraud layers (device fingerprinting, two-step vote authorization, single-use invites, optional Google or Microsoft sign-in) make duplicate voting expensive. They don't give you mathematically perfect one-person-one-vote.
 - Keys for private communities can't be recovered by anyone, including us. Back them up.
 - Per-post pseudonyms change the name people see, not who signed it. Every post carries your public key, so anyone reading the network can link your posts to each other.
-- Invite codes for private polls are stored on the network today, so they keep casual visitors out rather than a determined one. Don't use them for high-stakes votes yet.
+- Invite codes for new private polls never leave your device; the network only holds a public key for each. The question itself is not encrypted, and private polls made before this change still have readable codes, so don't rely on them for high-stakes votes.
 - "Hide results until people vote" is honoured everywhere in the app, but the counts themselves are public on the network.
 - Your signing key is stored unencrypted in the browser. Anything that can read your browser profile, or run script on the page, can copy it.
 - Signatures catch forged content, not removal. A hostile peer can still try to blank records in the shared graph.

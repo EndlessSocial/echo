@@ -10,8 +10,9 @@
  *      username to the issuer's endpoint. The issuer returns a PoW challenge
  *      (~15 s on average hardware = difficulty 22 on SHA-256) plus a signed
  *      token they must embed in their Gun profile after solving.
- *   3. Any peer can re-verify by fetching the issuer's pubkey from GunDB
- *      `trust-issuers/<domain>` and checking the embedded certificate.
+ *   3. Any peer can re-verify the embedded certificate with the issuer's public
+ *      key, which is pinned in the app (or was added by the user) — never read
+ *      from the public Gun graph.
  *   4. Unverified usernames are accepted immediately but carry rate-limit
  *      penalties server-side (see RATE_LIMIT_TIERS below).
  *
@@ -79,7 +80,6 @@ export const TRUST_POW_DIFFICULTY = 22;
 
 // ─── GunDB schema paths ────────────────────────────────────────────────────
 
-const GUN_ISSUERS_ROOT = 'trust-issuers';
 const GUN_USERNAMES_ROOT = 'usernames'; // username → { userId, pubkey, certificate? }
 const CUSTOM_ISSUERS_STORAGE_KEY = 'interpoll_custom_trust_issuers';
 const BUILTIN_ISSUERS: Omit<TrustIssuer, 'addedAt'>[] = [
@@ -121,25 +121,19 @@ export class TrustService {
 
   // ── Issuers ────────────────────────────────────────────────────────────────
 
-  /** Fetch all registered trust issuers from GunDB. */
+  /**
+   * The issuers this device trusts: the built-in list plus the ones its user added.
+   *
+   * Never read from Gun. Anyone can write to that graph, so an issuer found there could vouch for
+   * itself, or replace the key pinned for a real one.
+   */
   static async getIssuers(): Promise<TrustIssuer[]> {
     if (this.issuersCache) return this.issuersCache;
-    const gun = GunService.getGun();
-    const gunIssuers: TrustIssuer[] = [];
-
-    await new Promise<void>((resolve) => {
-      gun.get(GUN_ISSUERS_ROOT).map().once((data: any) => {
-        if (data && data.domain) gunIssuers.push(data as TrustIssuer);
-      });
-      setTimeout(resolve, 2000);
-    });
-
     const builtinIssuers: TrustIssuer[] = BUILTIN_ISSUERS.map((issuer) => ({
       ...issuer,
       addedAt: 0,
     }));
-    const customIssuers = this.getCustomIssuers();
-    const merged = this.mergeIssuers([...builtinIssuers, ...customIssuers, ...gunIssuers]);
+    const merged = this.mergeIssuers([...builtinIssuers, ...this.getCustomIssuers()]);
     const hydrated = await Promise.allSettled(merged.map((issuer) => this.ensureIssuerPublicKey(issuer)));
     const valid = hydrated
       .filter((result): result is PromiseFulfilledResult<TrustIssuer> => result.status === 'fulfilled')
@@ -147,14 +141,6 @@ export class TrustService {
       .filter((issuer) => this.isValidPublicKey(issuer.publicKey));
     this.issuersCache = valid;
     return valid;
-  }
-
-  /** Register a new trust issuer (admin/bootstrap only). */
-  static async registerIssuer(issuer: Omit<TrustIssuer, 'addedAt'>): Promise<void> {
-    const gun = GunService.getGun();
-    const full: TrustIssuer = { ...issuer, addedAt: Date.now() };
-    await gunPut(gun.get(GUN_ISSUERS_ROOT).get(issuer.domain), full);
-    this.issuersCache = null; // invalidate
   }
 
   /**
@@ -457,11 +443,31 @@ export class TrustService {
   }
 
   /**
-   * Resolve the public key that owns a claimed username, or null if the
-   * username has never been claimed. Used to render /u/:username profiles.
+   * Resolve the public key that owns a claimed username, or null when nobody has proved they own it.
+   * Used to render /u/:username profiles and to address the messages started from them.
+   *
+   * The `usernames/<name>` record alone proves nothing — anyone can overwrite it — so the owner comes
+   * from a valid issuer certificate or from the signed claim log (IPP-10).
    */
   static async resolveUsernameOwner(username: string): Promise<string | null> {
     if (!username) return null;
+    const { NameRecoveryService } = await import('./nameRecoveryService');
+    const [trust, claim] = await Promise.all([
+      this.resolveTrust(username).catch(() => null),
+      NameRecoveryService.resolve(username).catch(() => null),
+    ]);
+    // The claim log goes first: it also knows about key changes made after a certificate was issued.
+    if (claim?.owner) return claim.owner;
+    return trust?.level === 'verified' ? trust.certificate?.userPubkey ?? null : null;
+  }
+
+  /**
+   * Does the unsigned `usernames/<name>` record name this device's key? Only good for offering its
+   * owner to sign the claim — never for deciding who somebody else is.
+   */
+  static async isUnsignedNameMine(username: string): Promise<boolean> {
+    if (!username) return false;
+    const mine = await KeyService.getPublicKeyHex();
     const gun = GunService.getGun();
     const record = await new Promise<any>((resolve) => {
       let done = false;
@@ -470,7 +476,7 @@ export class TrustService {
       });
       setTimeout(() => { if (!done) { done = true; resolve(null); } }, 3000);
     });
-    return record?.pubkey || null;
+    return record?.pubkey === mine;
   }
 
   /**
@@ -702,6 +708,8 @@ export class TrustService {
         });
         continue;
       }
+      // The first entry wins: a pinned key is never replaced by a later one.
+      if (this.isValidPublicKey(existing.publicKey)) continue;
       const endpointHost = this.getEndpointHost(endpoint);
       const candidateDomain = (issuer.domain || existing.domain || '').trim().toLowerCase();
       if (candidateDomain && !this.isDomainBoundToHost(candidateDomain, endpointHost)) {

@@ -155,7 +155,6 @@ export function useChat(currentUserId: string, gunListeners: Array<() => void>) 
 
   const unreadDebounceTimers = new Map<string, ReturnType<typeof setTimeout>>();
   const subscribedChatRooms  = new Set<string>();
-  let   chatDiscoverySubscribed = false;
   let   bgChatService: ChatService | null = null;
   let   bgChatInitialised = false;
   let   bgChatInitPromise: Promise<void> | null = null;
@@ -254,43 +253,6 @@ export function useChat(currentUserId: string, gunListeners: Array<() => void>) 
     } catch (err) {
       console.warn('[useChat] Could not read stored conversations:', err);
     }
-    gun.get('chats').once((rooms: any) => {
-      if (!rooms) return;
-      Object.keys(rooms)
-        .filter(k => k !== '_' && k.includes(currentUserId))
-        .forEach((roomId) => {
-          const otherUserId = roomId.split(':').find(id => id !== currentUserId);
-          if (!otherUserId) return;
-          gun.get('users').get(otherUserId).once((userData: any) => {
-            subscribeToRoom(
-              otherUserId,
-              userData?.displayName || userData?.username || otherUserId,
-              userData?.publicKey || '',
-            );
-          });
-        });
-    });
-  }
-
-  function ensureChatRoomDiscoverySubscription() {
-    if (chatDiscoverySubscribed || !currentUserId) return;
-    const gun = GunService.getGun();
-    const discoveryListener = gun.get('users').get(currentUserId).get('rooms').map()
-      .on((_roomData: any, roomId: string) => {
-        if (!roomId || roomId === '_' || typeof roomId !== 'string') return;
-        if (!roomId.includes(':') || !roomId.includes(currentUserId)) return;
-        const otherUserId = roomId.split(':').find(id => id !== currentUserId);
-        if (!otherUserId) return;
-        gun.get('users').get(otherUserId).once((userData: any) => {
-          subscribeToRoom(
-            otherUserId,
-            userData?.displayName || userData?.username || otherUserId,
-            userData?.publicKey || '',
-          );
-        });
-      });
-    chatDiscoverySubscribed = true;
-    gunListeners.push(() => { discoveryListener?.off?.(); chatDiscoverySubscribed = false; });
   }
 
   // ─── Background chat ───────────────────────────────────────────────────────
@@ -426,7 +388,6 @@ export function useChat(currentUserId: string, gunListeners: Array<() => void>) 
 
   function ensureChatInitialized(activeTabRef: { value: string }): Promise<void> {
     return ensureBackgroundChatInitialized(activeTabRef).then(async () => {
-      ensureChatRoomDiscoverySubscription();
       // Tab re-selections used to redo the whole Gun scan each time; live events keep the list
       // current, so only rescan if it has been a while.
       if (Date.now() - lastChatListLoad < 30_000) return;

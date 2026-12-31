@@ -26,7 +26,7 @@ import {
 } from './votes.js';
 import {
   voteRegistry, pollPolicyRegistry, normalizePollPolicyRecord,
-  reserveVoteSlot, RECEIPT_LOG_FILE, savePollPolicyRegistrySync, MAX_VOTE_REGISTRY,
+  reserveVoteSlot, RECEIPT_LOG_FILE, savePollPolicyRegistrySync,
   saveVoteRegistrySync, purgeCachedContent,
 } from './persistence.js';
 import { queueForCategorisation } from './auto-categorise.js';
@@ -71,6 +71,7 @@ function authorizeUpload(req, res, purpose, clientIp, limits) {
 const TRENDING_CATEGORY_IDS = new Set(['politics','technology','science','finance','health','sports','environment','education','crypto','gaming','opinion','humour','movies-tv','music','celebrity','story','ask','discussion','news']);
 import { NAMESPACE, resolveNamespace, namespaceOfSoul, belongsToNamespace } from '../shared-validation/namespace.js';
 import fs from 'fs';
+import { inviteKeyPair, normalizeInviteCode, readInviteManifest } from '../shared-validation/pollInvites.js';
 import { makeTurnCredentials, turnSubject, verifyTurnRequest } from './turn.js';
 import { parseNativeOAuthStart, issueNativeCode, redeemNativeCode } from './native-oauth.js';
 
@@ -96,6 +97,30 @@ function shouldLockResults(poll, chainLength = 0) {
   return Date.now() < poll.resultsLockedUntil;
 }
 
+// ─── Private polls ─────────────────────────────────────────────────────────────
+function isPrivatePoll(d) {
+  return d?.isPrivate === true || d?.isPrivate === 'true' || d?.isPrivate === 1;
+}
+
+// Gun stores the policy as a JSON string.
+function parsePolicy(raw) {
+  if (typeof raw !== 'string') return raw || null;
+  try { return JSON.parse(raw) || null; } catch { return null; }
+}
+
+/** Does `rawCode` open this private poll? */
+async function inviteCodeOpensPoll(d, pollId, rawCode) {
+  const code = normalizeInviteCode(rawCode);
+  if (!/^[A-Z0-9]{8,32}$/.test(code)) return false;
+  const base = `${NAMESPACE}/polls/${pollId}`;
+  const rows = await queryMySQL('SELECT soul, data FROM gun_nodes WHERE soul IN (?, ?)', [`${base}/inviteManifest`, `${base}/inviteCodesByCode/${code}`]);
+  for (const row of rows || []) {
+    if (!row.soul.endsWith('/inviteManifest')) return true; // made before signed invites
+    try { if (readInviteManifest(JSON.parse(row.data), pollId, d.authorPubkey)?.includes(inviteKeyPair(pollId, code).publicKey)) return true; } catch {}
+  }
+  return false;
+}
+
 // ─── Poll serialiser helpers ───────────────────────────────────────────────────
 function serializePoll(d, options, nsPrefix, now, chainLength = 0) {
   const locked = shouldLockResults(d, chainLength);
@@ -110,7 +135,7 @@ function serializePoll(d, options, nsPrefix, now, chainLength = 0) {
     createdAt: d.createdAt || 0, expiresAt: d.expiresAt || 0,
     allowMultipleChoices: !!d.allowMultipleChoices,
     showResultsBeforeVoting: !!d.showResultsBeforeVoting,
-    requireLogin: !!d.requireLogin, isPrivate: false,
+    requireLogin: !!d.requireLogin, isPrivate: isPrivatePoll(d),
     totalVotes: locked ? null : options.reduce((s, o) => s + o.votes, 0),
     // 0/missing means no deadline (matches the app's isPollExpired), not "ended in 1970".
     isExpired: Number(d.expiresAt) > 0 && now > Number(d.expiresAt),
@@ -122,7 +147,10 @@ function serializePoll(d, options, nsPrefix, now, chainLength = 0) {
     evergreen: d.evergreen !== false,
     locale: d.locale || 'global',
     nostrEventId: d.nostrEventId || null,
-    voteTrustPolicy: d.voteTrustPolicy || { requiredTier: 'anonymous' },
+    // As signed (null when absent, never a default), so clients can check the signatures below.
+    voteTrustPolicy: parsePolicy(d.voteTrustPolicy),
+    authorShowRealName: d.authorShowRealName || false,
+    authorPubkey: d.authorPubkey || '', contentSignature: d.contentSignature || '', bindingSignature: d.bindingSignature || '',
     resultsLockedUntil: d.resultsLockedUntil || null,
     timeLockMode: d.timeLockMode || null,
     timeLockBlock: d.timeLockBlock || null,
@@ -164,6 +192,8 @@ function serializePost(d, nsPrefix) {
     id: d.id, communityId: d.communityId,
     authorId: d.authorId || '', authorName: d.authorName || 'Anonymous',
     authorShowRealName: d.authorShowRealName || false,
+    // Clients check the author's signature themselves, so it has to travel with the text.
+    authorPubkey: d.authorPubkey || '', contentSignature: d.contentSignature || '', canonVersion: d.canonVersion || undefined,
     title: d.title, content: d.content || '',
     imageIPFS: d.imageIPFS || '', imageThumbnail: d.imageThumbnail || '', imageCids: d.imageCids || '',
     createdAt: d.createdAt || 0,
@@ -762,8 +792,8 @@ async function handleRequest(req, res) {
         if (requireLogin == null) { res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ allowed: false, reason: 'poll vote policy unavailable' })); return; }
         const keyResult = await resolveVoteKeysForRequest(req, pollId, deviceId, voterPubkey, requireLogin);
         if (!keyResult.ok) { res.writeHead(keyResult.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ allowed: false, reason: keyResult.reason })); return; }
-        const { identityKey, legacyKey } = keyResult;
-        if (voteRegistry.has(identityKey) || (legacyKey && voteRegistry.has(legacyKey))) {
+        const { identityKey } = keyResult;
+        if (voteRegistry.has(identityKey)) {
           res.writeHead(200, { 'Content-Type': 'application/json' });
           res.end(JSON.stringify({ allowed: false, reason: 'already voted or vote pending' }));
           return;
@@ -800,7 +830,7 @@ async function handleRequest(req, res) {
           const voterPubkey = String(data._pub || '');
           const keyResult = await resolveVoteKeysForRequest(req, pollId, deviceId, voterPubkey, requireLogin);
           if (!keyResult.ok) { res.writeHead(keyResult.status, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, reason: keyResult.reason })); return; }
-          if (!voteRegistry.has(keyResult.identityKey) && (!keyResult.legacyKey || !voteRegistry.has(keyResult.legacyKey))) {
+          if (!voteRegistry.has(keyResult.identityKey)) {
             res.writeHead(409, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: false, reason: 'vote receipt does not match committed vote state' })); return;
           }
         } else {
@@ -1095,8 +1125,8 @@ async function handleRequest(req, res) {
       const optionsByPoll = new Map();
       if (seenPollIds.length > 0) {
         const lc2 = seenPollIds.map(() => `soul LIKE ? ESCAPE '\\\\'`).join(' OR ');
-        const lp2 = seenPollIds.map(id => `%/polls/${id.replace(/[%_\\\\]/g, '\\\\$&')}/options/%`);
-        const optRows = await queryMySQL(`SELECT soul, data FROM gun_nodes WHERE (${lc2}) LIMIT ${seenPollIds.length * 30}`, lp2);
+        const lp2 = seenPollIds.map(id => `${nsPrefix}/%polls/${id.replace(/[%_\\\\]/g, '\\\\$&')}/options/%`);
+        const optRows = await queryMySQL(`SELECT soul, data FROM gun_nodes WHERE (${lc2}) LIMIT ${seenPollIds.length * 100}`, lp2);
         for (const optRow of optRows || []) {
           try {
             const o = JSON.parse(optRow.data);
@@ -1298,8 +1328,8 @@ async function handleRequest(req, res) {
       const optionsByPoll = new Map();
       if (pollDataList.length > 0) {
         const lc = pollDataList.map(() => `soul LIKE ? ESCAPE '\\\\'`).join(' OR ');
-        const lp = pollDataList.map(d => `%/polls/${d.id.replace(/[%_\\\\]/g, '\\\\$&')}/options/%`);
-        const optRows = await queryMySQL(`SELECT soul, data FROM gun_nodes WHERE (${lc}) LIMIT ${pollDataList.length * 30}`, lp);
+        const lp = pollDataList.map(d => `${nsPrefix}/%polls/${d.id.replace(/[%_\\\\]/g, '\\\\$&')}/options/%`);
+        const optRows = await queryMySQL(`SELECT soul, data FROM gun_nodes WHERE (${lc}) LIMIT ${pollDataList.length * 100}`, lp);
         for (const optRow of optRows || []) {
           try {
             const o = JSON.parse(optRow.data);
@@ -1350,7 +1380,16 @@ async function handleRequest(req, res) {
         try {
           const d = JSON.parse(row.data);
           if (!d?.question) continue;
-          const optRows = await queryMySQL(`SELECT data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 20`, [`%/polls/${escaped}/options/%`, '\\']);
+          if (isPrivatePoll(d)) {
+            // Guessing codes here must not be cheaper than guessing them anywhere else.
+            const guess = rateLimiter.checkHttp(`poll-invite:${clientIp}`, 20);
+            const open = guess.allowed && await inviteCodeOpensPoll(d, pollId, url.searchParams.get('code'));
+            if (!open) {
+              res.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+              res.end(JSON.stringify({ error: 'invite code required', isPrivate: true })); return;
+            }
+          }
+          const optRows = await queryMySQL(`SELECT data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 400`, [`${NAMESPACE}/%polls/${escaped}/options/%`, '\\']);
           const options = [];
           for (const optRow of optRows || []) {
             try { const o = JSON.parse(optRow.data); if (o?.id && !options.find(x => x.id === o.id)) options.push({ id: o.id, text: o.text || '', votes: o.votes || 0, voters: [] }); } catch {}
@@ -1366,7 +1405,7 @@ async function handleRequest(req, res) {
               serialized.uniqueViewers = vr[0].unique_viewers ?? 0;
             }
           } catch { /* non-fatal */ }
-          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=30, stale-while-revalidate=60' });
+          res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': isPrivatePoll(d) ? 'no-store' : 'public, max-age=30, stale-while-revalidate=60' });
           res.end(JSON.stringify({ ...serialized, id: d.id || pollId })); return;
         } catch {}
       }
@@ -1388,6 +1427,13 @@ async function handleRequest(req, res) {
         try {
           const d = JSON.parse(row.data);
           if (!d?.question) continue;
+          if (isPrivatePoll(d)) {
+            const guess = rateLimiter.checkHttp(`poll-invite:${clientIp}`, 20);
+            if (!guess.allowed || !(await inviteCodeOpensPoll(d, pollId, url.searchParams.get('code')))) {
+              res.writeHead(404, { 'Content-Type': 'application/json', 'Cache-Control': 'no-store' });
+              res.end(JSON.stringify({ error: 'invite code required', isPrivate: true })); return;
+            }
+          }
           if (shouldLockResults(d)) {
             res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'no-cache' });
             res.end(JSON.stringify({
@@ -1399,8 +1445,8 @@ async function handleRequest(req, res) {
             return;
           }
           const optRows = await queryMySQL(
-            `SELECT data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 20`,
-            [`%/polls/${escaped}/options/%`, '\\']
+            `SELECT data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 400`,
+            [`${NAMESPACE}/%polls/${escaped}/options/%`, '\\']
           );
           const options = [];
           for (const optRow of optRows || []) {

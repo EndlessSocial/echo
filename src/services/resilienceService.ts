@@ -194,12 +194,13 @@ export class ResilienceService {
   }
 
   /**
-   * Keep the automatic WebRTC signaling substrate broad. Gun is the channel the
-   * mesh uses to auto-dial peers without manual QR/paste, so as long as ONE Gun
-   * relay is reachable, browser-to-browser stays automatic. This learns live
-   * relays from signature-verified peer/rendezvous announcements and adds them to
-   * the running Gun instance via `addPeerDynamic` (same instance — no reconnect,
-   * so no subscription is dropped), capped to a sane number of live peers.
+   * Look for a way back in while cut off. Learns live relays from signature-verified peer/rendezvous
+   * announcements and adds them to the running Gun instance via `addPeerDynamic` (same instance — no
+   * reconnect, so no subscription is dropped), capped to a sane number of live peers.
+   *
+   * Only in a confirmed blackout or after the user engages rendezvous: anyone can sign an announcement,
+   * and whoever runs an announced relay sees the IP address and every request of each client that dials
+   * it. While the chosen relays work, there is no reason to give a stranger that.
    */
   private static widenSignalingSubstrate(): void {
     try {
@@ -235,10 +236,6 @@ export class ResilienceService {
     if (this.evaluating) return;
     this.evaluating = true;
     try {
-      // Proactively keep the automatic signaling substrate broad, every tick —
-      // this is what keeps browser-to-browser from needing manual signaling.
-      this.widenSignalingSubstrate();
-
       const wsConnected = WebSocketService.getConnectionStatus();
       const gunConnected = GunService.getPeerStats().isConnected;
       const connected = wsConnected || gunConnected;
@@ -288,6 +285,8 @@ export class ResilienceService {
       // enough that rung-1 failover clearly can't recover us on its own.
       const isolatedFor = Date.now() - this.blackoutSince;
       if (isolatedFor < BLACKOUT_GRACE_MS) return;
+      if (!this.isAutoEnabled() && !this.rendezvousActive) return;
+      this.widenSignalingSubstrate();
 
       // Rung 3: rendezvous reconvergence (+ mesh), if auto-escalation is enabled.
       if (this.isAutoEnabled() && !this.rendezvousActive) {

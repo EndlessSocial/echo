@@ -468,8 +468,7 @@ export const usePollStore = defineStore('poll', () => {
     pollsMap.value.set(poll.id, poll);
     seenPollIds.add(poll.id);
     saveSeenIds(seenPollIds);
-    BroadcastService.broadcast('poll-updated', poll);
-    void WebSocketService.broadcast('poll-updated', poll);
+    announcePoll(poll);
 
     try {
       const pollEvent = await EventService.createPollEvent({
@@ -480,10 +479,17 @@ export const usePollStore = defineStore('poll', () => {
         requireLogin: data.requireLogin, isPrivate: data.isPrivate,
       });
       BroadcastService.broadcast('new-event', pollEvent);
-      WebSocketService.broadcast('new-event', pollEvent);
+      if (!data.isPrivate) WebSocketService.broadcast('new-event', pollEvent);
     } catch (err) { console.warn('Failed to create signed poll event:', err); }
 
     return poll;
+  }
+
+  /** Tell this browser's other tabs, and for public polls every peer: a private poll is not for all of them. */
+  function announcePoll(poll: Poll) {
+    BroadcastService.broadcast('poll-updated', poll);
+    if (poll.isPrivate) return;
+    void WebSocketService.broadcast('poll-updated', poll);
   }
 
   // ─── Vote ──────────────────────────────────────────────────────────────────
@@ -527,8 +533,7 @@ export const usePollStore = defineStore('poll', () => {
       }
       const confirmed = canonical || pollsMap.value.get(pollId);
       if (confirmed) {
-        BroadcastService.broadcast('poll-updated', confirmed);
-        void WebSocketService.broadcast('poll-updated', confirmed);
+        announcePoll(confirmed);
       }
     } catch (err) {
       console.warn('Vote failed — rolling back', err);
@@ -600,8 +605,7 @@ export const usePollStore = defineStore('poll', () => {
         const updated = { ...current, ...patch };
         pollsMap.value.set(pollId, updated);
         if (currentPoll.value?.id === pollId) currentPoll.value = updated;
-        BroadcastService.broadcast('poll-updated', updated);
-        void WebSocketService.broadcast('poll-updated', updated);
+        announcePoll(updated);
       }
 
       // After relay DB has had time to index the new vote, re-fetch the
@@ -650,6 +654,7 @@ export const usePollStore = defineStore('poll', () => {
       const existing = pollsMap.value.get(pollId);
       if (existing && existing.options.length > 0) {
         tryDecryptPoll(existing);
+        void PollService.applyInvitedVoters(existing);
         currentPoll.value = existing;
         return;
       }
@@ -657,6 +662,7 @@ export const usePollStore = defineStore('poll', () => {
       if (poll) {
         pollsMap.value.set(poll.id, poll);
         tryDecryptPoll(poll);
+        void PollService.applyInvitedVoters(poll);
         currentPoll.value = poll;
       } else {
         currentPoll.value = null;

@@ -87,6 +87,18 @@ function verifyProfileSignature(profile: UserProfile): boolean {
   }
 }
 
+const HEX_KEY = /^[0-9a-f]{64}$/i;
+const sameKey = (a: unknown, b: unknown) => typeof a === 'string' && typeof b === 'string' && a.toLowerCase() === b.toLowerCase();
+
+/**
+ * Was this profile signed by `pubkey`, and does it claim to be that key's profile?
+ * A valid signature alone only says that *somebody* signed it: the key travels in the same record.
+ */
+function isProfileOf(profile: UserProfile, pubkey: string): boolean {
+  return HEX_KEY.test(pubkey) && sameKey(profile._pub, pubkey) && sameKey(profile.publicKey, pubkey)
+    && verifyProfileSignature(profile);
+}
+
 // ── Service ───────────────────────────────────────────────────────────────────
 
 export class UserService {
@@ -194,7 +206,7 @@ export class UserService {
 
     if (gunProfile) {
       // Verify the signature before trusting the fetched profile
-      if (!verifyProfileSignature(gunProfile)) {
+      if (!isProfileOf(gunProfile, publicKey)) {
         console.warn('[UserService] Gun profile signature invalid — ignoring and creating fresh');
       } else {
         const profile: UserProfile = {
@@ -297,15 +309,11 @@ export class UserService {
 
     if (!profile) return null;
 
-    // Reject profiles that fail signature verification
-    if (!verifyProfileSignature(profile)) {
+    // Nodes are keyed by public key: only that key may sign one. Older nodes are keyed by device id,
+    // which proves nothing by itself, so there the profile is taken as the key that signed it.
+    const signer = sameKey(profile.publicKey, userId) || sameKey(profile._pub, userId) ? userId : profile.publicKey;
+    if (!isProfileOf(profile, signer)) {
       console.warn(`[UserService] Profile for ${userId} failed signature verification`);
-      return null;
-    }
-
-    // Ensure the publicKey in the profile matches the node key we fetched it from
-    if (profile.publicKey && profile.publicKey !== userId && profile._pub !== userId) {
-      console.warn(`[UserService] Profile publicKey mismatch for node ${userId}`);
       return null;
     }
 
@@ -369,7 +377,7 @@ export class UserService {
     // If the pointer carries a legacy deviceId, try that node first
     if (pointer?.deviceId && pointer.deviceId !== pubkey) {
       const profile = await this.getUser(pointer.deviceId);
-      if (profile) return profile;
+      if (profile && sameKey(profile.publicKey, pubkey)) return profile;
     }
 
     // Direct lookup — v2 nodes are keyed by publicKey
@@ -386,7 +394,7 @@ export class UserService {
       let found: UserProfile | null = null;
       gun.get('users').map().once((user: any) => {
         if (found || !user || user._ || !user.id) return;
-        if (user.publicKey === pubkey && verifyProfileSignature(user)) {
+        if (isProfileOf(user, pubkey)) {
           found = user as UserProfile;
         }
       });
@@ -448,7 +456,7 @@ export class UserService {
           user.customUsername?.includes(query)
         ) {
           // Only include verified profiles
-          if (verifyProfileSignature(user)) {
+          if (isProfileOf(user, user.publicKey)) {
             users.push(user);
           }
         }

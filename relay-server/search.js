@@ -2,6 +2,37 @@
 import { db, queryMySQL } from './db.js';
 import { queueForCategorisation } from './auto-categorise.js';
 import { queueVideoAnalysis } from './video-ai.js';
+import { NAMESPACE } from '../shared-validation/namespace.js';
+import { contentSignatureValid } from '../shared-validation/authorship.js';
+
+const INDEX_RETRY_MS = [0, 2_000, 8_000];
+
+/**
+ * The record to index for a `new-post` / `new-poll` frame, or null.
+ *
+ * Any peer can send such a frame with any id, so its text is never trusted: the row comes from the stored
+ * record, which the Gun relay guards against rewrites. A record normally lands within a second of the frame.
+ * Only when this relay never gets it (Gun traffic runs elsewhere) is a frame used, and then only for an id
+ * that has no row yet, with a valid author signature.
+ */
+export async function recordForIndexing(type, claimed, { retryMs = INDEX_RETRY_MS } = {}) {
+  const id = claimed?.id;
+  if (!db || typeof id !== 'string' || !/^[\w-]{1,100}$/.test(id)) return null;
+  const root = type === 'post' ? 'posts' : 'polls';
+  const body = type === 'post' ? 'title' : 'question';
+  for (const wait of retryMs) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    const rows = await queryMySQL('SELECT data FROM gun_nodes WHERE soul = ? LIMIT 1', [`${NAMESPACE}/${root}/${id}`]);
+    try {
+      const d = rows?.[0] && JSON.parse(rows[0].data);
+      if (d?.[body]) return d.isPrivate === true ? null : { ...d, id, communitySlug: d.communityId || '' };
+    } catch { return null; }
+  }
+  if (claimed.isPrivate || claimed.isEncrypted) return null;
+  if (claimed.authorId !== claimed.authorPubkey || !contentSignatureValid(type, claimed)) return null;
+  const existing = await queryMySQL('SELECT 1 FROM search_index WHERE id = ? LIMIT 1', [id]);
+  return existing?.length ? null : { ...claimed, communitySlug: claimed.communityId || '' };
+}
 
 export async function indexContent(type, id, data) {
   if (!db) return;

@@ -923,6 +923,7 @@ async function loadPoll() {
     }),
   ]).catch(() => {})
   if (isStale()) return
+  if (poll.value?.isPrivate) void PollService.applyInvitedVoters(poll.value)
   if (poll.value?.isPrivate && isAuthor.value) {
     await loadInviteCodes()
     if (isStale()) return

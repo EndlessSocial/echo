@@ -21,12 +21,33 @@ and operators MUST NOT represent them as one-human-one-vote guarantees.
 |---|---|---|
 | Device fingerprinting | Per-device vote history, local + relay registry | Cryptographic uniqueness per person |
 | Two-phase vote authorization | Persisted `pollId:identity` registry + reservation token; fails closed | Availability if the relay is offline |
-| Invite codes | Single-use per-poll access, consumed in the content graph | Resistance if codes are leaked |
+| Invite codes | Single-use per-poll access, checked by signature (§2.1) | Resistance if codes are leaked; secrecy of the question |
 | OAuth gating | Optional login before voting; identity from provider userinfo | Anonymity/unlinkability of votes |
 | Rate limits + bot scoring | Reduces automated spam | Guaranteed spam elimination |
 | Proof-of-Work | Raises cost of message floods | Mathematical Sybil resistance |
 
 These controls SHOULD be deployable together and per-poll.
+
+### 2.1 Invite codes
+
+A private poll's codes MUST NOT be published. The author derives one key pair per
+code (`inviteKeyPair(pollId, code)`) and publishes only the public keys, in a list
+signed with the poll's author key at `polls/<id>/inviteManifest`. Because public
+keys allow offline guessing, codes have 16 characters.
+
+Using a code writes `polls/<id>/inviteClaims/<key>`, signed with the code's key and
+naming the voter's pubkey. A relay MUST reject unsigned lists and claims, and MUST
+NOT let a later claim replace a `used` one. Clients count only votes signed by a
+voter with a valid claim.
+
+Polls made before this keep plaintext codes in the graph; relays no longer list
+them, but answer for a code the caller already knows. REST and `/db/*` reads
+return a private poll only with a valid `?code=`, or without its question and
+options.
+
+> **Known limit.** The question and options themselves are not encrypted. A Gun
+> client that knows a private poll's id can still read them. Use an encrypted
+> community when the question is confidential.
 
 ## 3. Proof-of-Work (hashcash)
 
@@ -61,10 +82,11 @@ A verifier MUST reject a sealed message whose `_ts` is outside the accepted wind
 
 ## 5. Duplicate-vote identity precedence
 
-The relay's duplicate-vote `identityKey` MUST be `pollId:pubkey`, falling back to
-`pollId:deviceId`, and to `pollId:oauth:provider:subject` for `requireLogin`
-polls. Clients MUST use the same precedence for their local check
-([[IPP-05-vote-flow]] §2) so both sides agree on voter identity. A relay MUST fail
+The relay's duplicate-vote `identityKey` MUST be `pollId:pubkey`, where the pubkey
+is the one that signed the request, or `pollId:oauth:provider:subject` for
+`requireLogin` polls. It MUST NOT depend on the device id, which is an unproven,
+public claim. Clients MAY additionally use the device id in their local check
+([[IPP-05-vote-flow]] §2). A relay MUST fail
 closed when a poll's policy is missing.
 
 ## 6. Verified usernames (optional trust-issuer flow)
@@ -80,6 +102,10 @@ A client MAY support verified usernames via external issuers. The flow:
    issuedAt, expiresAt, signature}`.
 5. Client MUST verify the certificate signature against the issuer public key and
    MUST verify the username↔pubkey binding before persisting the claim.
+
+A client MUST take issuers and their keys only from its built-in list and from
+issuers its user added, never from the content graph, and a later entry MUST NOT
+replace a pinned key.
 
 Client-enforced constraints: issuer endpoints MUST be HTTPS (except localhost dev);
 the issuer domain MUST match the endpoint host/parent domain; challenge bounds
@@ -105,5 +131,5 @@ used. See the app-origin trust boundary discussion in the overview/threat text.
 - [ ] Anti-abuse controls are presented as mitigations, never as one-human-one-vote guarantees.
 - [ ] Non-exempt sealed messages carry sufficient `_pow`; verifiers recompute and reject insufficient PoW.
 - [x] Sealed messages are rejected on stale/future `_ts` or replayed `_nonce` (`IntegrityService.verifySealedPayload`; seen nonces persist across reloads).
-- [ ] Relay `identityKey` precedence is pubkey → deviceId → oauth; relay fails closed on missing poll policy.
+- [ ] Relay `identityKey` is the signing pubkey, or the OAuth subject when login is required; relay fails closed on missing poll policy.
 - [ ] Verified-username claims (if supported) verify certificate signature and username↔pubkey binding over HTTPS issuers before persisting.

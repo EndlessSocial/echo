@@ -40,6 +40,8 @@ export interface Comment {
   contentSignature?: string;
   /** Canonicalization used for `contentSignature`. Absent = legacy v1. */
   canonVersion?: number;
+  /** Author's signature over the latest edit or deletion — see shared-validation/commentEdit.js. */
+  editSignature?: string;
   /** Proof-of-work nonce bound to (id, createdAt, authorId) — see contentPowService. */
   powNonce?: number;
   isEncrypted?: boolean;

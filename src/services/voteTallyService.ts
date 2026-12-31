@@ -70,6 +70,8 @@ export class VoteTallyService {
   // pollId → wall-clock ms of the most recently ingested event, used to decide
   // whether unproven Gun surplus is plausibly in-flight (partial) vs inflated.
   private static lastIngestAt = new Map<string, number>();
+  // pollId → the only signers whose votes count (private polls: holders of a used invite code).
+  private static invited = new Map<string, Set<string>>();
   private static loaded = false;
   private static persistTimer: ReturnType<typeof setTimeout> | null = null;
   /** Detaches the whole-`events`-root backfill subscription (see backfillFromGun). */
@@ -163,22 +165,33 @@ export class VoteTallyService {
     return this.ingest(event);
   }
 
+  /** Count only these signers' votes in a poll; null lifts the restriction. */
+  static restrictVoters(pollId: string, voters: Set<string> | null): void {
+    if (voters) this.invited.set(pollId, voters);
+    else this.invited.delete(pollId);
+  }
+
+  /** The votes of a poll that count towards its result. */
+  private static countedVotes(pollId: string): VoteRecord[] {
+    const votes = this.polls.get(pollId);
+    if (!votes) return [];
+    const allowed = this.invited.get(pollId);
+    return allowed ? [...votes].filter(([voter]) => allowed.has(voter)).map(([, vote]) => vote) : [...votes.values()];
+  }
+
   /** Verified per-option counts for a poll (deduped by signer). */
   static getVerifiedTally(pollId: string): VerifiedTally {
     const byOption: Record<string, number> = {};
     let total = 0;
-    const pollVotes = this.polls.get(pollId);
-    if (pollVotes) {
-      for (const { optionKey } of pollVotes.values()) {
-        byOption[optionKey] = (byOption[optionKey] || 0) + 1;
-        total += 1;
-      }
+    for (const { optionKey } of this.countedVotes(pollId)) {
+      byOption[optionKey] = (byOption[optionKey] || 0) + 1;
+      total += 1;
     }
     return { byOption, total };
   }
 
   static getVerifiedTotal(pollId: string): number {
-    return this.polls.get(pollId)?.size ?? 0;
+    return this.countedVotes(pollId).length;
   }
 
   /**
@@ -191,13 +204,10 @@ export class VoteTallyService {
     const mk = (): VerifiedTally => ({ byOption: {}, total: 0 });
     const verified = mk();
     const open = mk();
-    const pollVotes = this.polls.get(pollId);
-    if (pollVotes) {
-      for (const { optionKey, tier } of pollVotes.values()) {
-        const track = meetsTier(tier, requiredTier) ? verified : open;
-        track.byOption[optionKey] = (track.byOption[optionKey] || 0) + 1;
-        track.total += 1;
-      }
+    for (const { optionKey, tier } of this.countedVotes(pollId)) {
+      const track = meetsTier(tier, requiredTier) ? verified : open;
+      track.byOption[optionKey] = (track.byOption[optionKey] || 0) + 1;
+      track.total += 1;
     }
     return { verified, open };
   }

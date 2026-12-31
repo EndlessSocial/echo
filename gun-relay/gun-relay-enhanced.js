@@ -49,7 +49,8 @@ function consumePresenceProof(sig) {
   _usedPresenceProofs.set(key, now + 11 * 60_000);
   return true;
 }
-import { createContentFirewall, installContentFirewall } from '../content-firewall.js';
+import { createContentFirewall, installContentFirewall, isPrivateSoul, isUnlistableSoul } from '../content-firewall.js';
+import { publicRows } from './public-read.js';
 import { createNearbyFirewall } from '../nearby-firewall.js';
 import fs from 'fs';
 
@@ -625,6 +626,7 @@ function wireMySQL(gun) {
     const soul = msg?.get?.['#'];
     // Gun also allows a match object here; only a plain soul has a MySQL row.
     if (!soul || typeof soul !== 'string' || !dbConnected || isEphemeral(soul)) return;
+    if (isPrivateSoul(soul) || isUnlistableSoul(soul)) return; // Gun answers single-key reads itself
 
     let conn;
     try {
@@ -707,14 +709,18 @@ const contentFirewall = createContentFirewall({
     perMinute: Number(process.env.CONTENT_CREATE_PER_MIN) || 6,
     perHour:   Number(process.env.CONTENT_CREATE_PER_HOUR) || 60,
   },
-  soulExists: async (soul) => {
-    // Fail open while MySQL is down so edits to legacy content keep working.
-    if (!dbConnected || !db) return true;
-    const [rows] = await db.execute(
-      "SELECT 1 FROM gun_nodes WHERE soul = ? AND JSON_EXTRACT(data, '$.createdAt') IS NOT NULL LIMIT 1",
-      [soul],
-    );
-    return rows.length > 0;
+  loadRecord: async (soul) => {
+    // Writes still waiting for their flush count as stored.
+    const buffered = nodeBuffer.get(soul);
+    if (!dbConnected || !db) {
+      // No durable store: fall back to the live graph, and let writes to unknown nodes through
+      // so a relay without MySQL (or one riding out an outage) keeps working.
+      const live = gun?._?.graph?.[soul];
+      return buffered || live ? { ...live, ...buffered } : undefined;
+    }
+    const [rows] = await db.execute('SELECT data FROM gun_nodes WHERE soul = ?', [soul]);
+    if (rows.length === 0) return buffered ? { ...buffered } : null;
+    return { ...JSON.parse(rows[0].data), ...buffered };
   },
   log: (msg) => console.warn(sanitizeLogString(msg, 300)),
 });
@@ -1048,6 +1054,16 @@ server.on('epoch-rotate', (communities) => {
 });
 
 // ─── Direct MySQL REST API ────────────────────────────────────────────────────
+async function loadNodes(souls) {
+  const found = new Map();
+  for (let i = 0; i < souls.length; i += 200) {
+    const batch = souls.slice(i, i + 200);
+    const [rows] = await db.execute(`SELECT soul, data FROM gun_nodes WHERE soul IN (${batch.map(() => '?').join(',')})`, batch);
+    for (const r of rows) { try { found.set(r.soul, JSON.parse(r.data)); } catch { /* skip */ } }
+  }
+  return found;
+}
+
 app.get('/db/soul', async (req, res) => {
   const soul = req.query.soul;
   if (!soul || typeof soul !== 'string')
@@ -1057,8 +1073,9 @@ app.get('/db/soul', async (req, res) => {
   if (!dbConnected) return res.status(503).json({ error: 'db not connected' });
   try {
     const [rows] = await db.execute('SELECT data FROM gun_nodes WHERE soul = ?', [soul]);
-    if (rows.length === 0) return res.status(404).json({ error: 'not found' });
-    res.json({ soul, data: JSON.parse(rows[0].data) });
+    const [row] = rows.length ? await publicRows([{ soul, data: JSON.parse(rows[0].data) }], soul, loadNodes) : [];
+    if (!row) return res.status(404).json({ error: 'not found' });
+    res.json(row);
   } catch (err) {
     console.error('❌ /db/soul error:', err.message);
     res.status(500).json({ error: 'Internal error' });
@@ -1145,11 +1162,11 @@ app.get('/db/search', async (req, res) => {
       `SELECT soul, data FROM gun_nodes WHERE soul LIKE ? ESCAPE '\\\\' LIMIT ${safeLimit}`,
       [`${escapedPrefix}%`]
     );
-    const results = rows.map(r => {
+    const parsed = rows.map(r => {
       try { return { soul: r.soul, data: JSON.parse(r.data) }; }
       catch { return { soul: r.soul, data: {} }; }
-      // Dark communities resolve by exact id (invite links) but are left out of prefix listings.
-    }).filter(r => r.data?.darkMode !== true || prefix.startsWith(r.soul));
+    });
+    const results = await publicRows(parsed, prefix, loadNodes);
     const resultStr = JSON.stringify({ results });
     if (resultStr.length > 1048576)
       return res.status(413).json(makeError(ErrorCodes.PAYLOAD_TOO_LARGE, 'Result set too large'));
@@ -1184,8 +1201,9 @@ app.get('/db/find-post', async (req, res) => {
   try {
     const esc    = postId.replace(/[%_\\]/g, '\\$&');
     const result = await findNodeByPattern(`%/posts/${esc}`, `posts/${postId}`, 'title');
-    if (!result) return res.status(404).json({ error: 'not found' });
-    res.json(result);
+    const [visible] = result ? await publicRows([result], result.soul, loadNodes) : [];
+    if (!visible) return res.status(404).json({ error: 'not found' });
+    res.json(visible);
   } catch (err) {
     console.error('❌ /db/find-post error:', err.message);
     res.status(500).json({ error: 'Internal error' });
@@ -1200,8 +1218,9 @@ app.get('/db/find-poll', async (req, res) => {
   try {
     const esc    = pollId.replace(/[%_\\]/g, '\\$&');
     const result = await findNodeByPattern(`%/polls/${esc}`, `polls/${pollId}`, 'question');
-    if (!result) return res.status(404).json({ error: 'not found' });
-    res.json(result);
+    const [visible] = result ? await publicRows([result], result.soul, loadNodes) : [];
+    if (!visible) return res.status(404).json({ error: 'not found' });
+    res.json(visible);
   } catch (err) {
     console.error('❌ /db/find-poll error:', err.message);
     res.status(500).json({ error: 'Internal error' });

@@ -48,6 +48,37 @@ per [[IPP-02-canonical-format]] §6.
 > `canonVersion`; until then, poll `contentSignature` is only interoperable with
 > this exact inline form. This is tracked debt, not intended protocol.
 
+### 2.1 Changing a stored object
+
+The content graph is world-writable, so a relay MUST check who is changing an
+existing Post/Poll/Comment before it stores or forwards the write
+(`content-firewall.js`, rules in `shared-validation/authorship.js`):
+
+- Author fields (text, media, author identity, options, signatures) change only
+  with a `contentSignature` by the stored `authorPubkey` that covers the new
+  content. Counters (`upvotes`, `score`, `totalVotes`, `commentCount`, …) stay
+  open; they are not authoritative (§5).
+- A poll's question, options and rules MUST NOT change after creation.
+- A comment edit or deletion MUST carry `editSignature`: a Schnorr signature by
+  `authorPubkey` over `commentEditPayload` (`shared-validation/commentEdit.js`:
+  `id`, `editedAt`, content or ciphertext, `deleted`, `contentSignature`), with a
+  newer `editedAt`. For public comments a relay SHOULD still accept an edit that
+  only carries a new valid `contentSignature`, as older clients send.
+- Unsigned legacy objects are frozen: identical re-syncs are accepted, changes to
+  author fields are not.
+- A fresh proof-of-work stamp never replaces these checks, and new public objects
+  MUST be signed.
+- The copies under `posts/<id>` (or `polls/<id>`) and `communities/<c>/…` MUST
+  agree on author and community. Links in index nodes MUST point to the item they
+  are named after.
+
+A reader MUST treat an object with `authorPubkey` but no `contentSignature` as
+forged. REST responses therefore include both, with `canonVersion` where present.
+
+> **Known limit.** Removing an entry from an index (`null` link) is not
+> authenticated, so a hostile peer can hide an item from Gun-only listings. The
+> item itself and REST listings are unaffected.
+
 ## 3. Chain block
 
 A chain block links the local append-only log. Fields:
@@ -157,6 +188,7 @@ current namespace.
 
 - [ ] Poll/Post/Comment/Vote objects validate against their `*.v1.json` schema.
 - [ ] Signed replicated objects carry `authorPubkey` + `contentSignature`, and `canonVersion` when versioned.
+- [ ] Relays accept changes to author fields only with the author's signature (§2.1).
 - [ ] Chain blocks are hash-linked, index-monotonic, signature-checked, skew-bounded; invalid blocks are rejected.
 - [ ] Receipts contain only public material; `verificationCode` is never signing material.
 - [ ] Mutable vote counters are not treated as authoritative; authoritative tally derives from signed kind-101 events deduped by pubkey.

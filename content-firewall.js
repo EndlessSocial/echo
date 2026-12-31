@@ -6,9 +6,16 @@
 //   1. a valid proof-of-work stamp (shared-validation/contentPow.js) that is
 //      fresh relative to the relay clock, and
 //   2. the sender's IP to be under the per-IP creation rate limit.
-// Writes to content the relay already holds (edits, counters, peer re-syncs)
-// pass, so legacy unstamped content keeps working. "Holds" means a durable row
-// with createdAt — a bare metadata node cannot be used to smuggle content in.
+// Writes to content the relay already holds (counters, peer re-syncs) pass, so
+// legacy unstamped content keeps working. "Holds" means a durable record with
+// createdAt — a bare metadata node cannot be used to smuggle content in.
+//
+// Author-owned fields of a held record (title, text, author, ...) change only with the
+// author's signature; see shared-validation/authorship.js. The nodes around a record are
+// guarded too: links may only point at their own child, option texts are fixed once
+// written, and private-poll invite records must be signed.
+//
+// Reads that would list private data (DM rooms, invite codes) get no answer.
 //
 // Every put is also refused when it touches something on the moderation blocklist, or carries a
 // write state far ahead of the relay clock (Gun would hold such a write in memory until then).
@@ -17,12 +24,60 @@
 // sees a failed write instead of a silent timeout.
 
 import { verifyContentPow } from './shared-validation/contentPow.js';
+import { checkContentCreation, checkContentUpdate, isCompleteRecord } from './shared-validation/authorship.js';
+import { inviteClaimReplaces, readInviteClaim, readInviteManifest } from './shared-validation/pollInvites.js';
 
 const CONTENT_SOUL = /^v\d+\/(?:communities\/[^/]+\/)?(posts|comments|polls)\/([^/]+)$/;
 const KIND = { posts: 'post', comments: 'comment', polls: 'poll' };
 
+const PLURAL = { post: 'posts', comment: 'comments', poll: 'polls' };
+const COMMUNITY_SOUL = /^(v\d+)\/communities\/([^/]+)\//;
+
+// Souls whose links Gun clients follow to reach content.
+const CONTENT_TREE = /^v\d+(?:\/(?:communities|posts|polls|comments)(?:\/.*)?)?$/;
+// Post and poll nodes live in exactly two places; anything deeper only imitates one.
+const STRAY_CONTENT = /^v\d+\/(?!communities\/[^/]+\/(?:posts|polls)(?:\/|$))[^/]+\/(?:.*\/)?(?:posts|polls)\//;
+const CONTENT_INDEX = /^v\d+\/(?:communities\/[^/]+\/)?(?:posts|polls|comments)$/;
+const OPTION_SOUL = /^(v\d+\/(?:communities\/[^/]+\/)?polls\/[^/]+)\/options\/([^/]+)$/;
+const INVITE_SOUL = /^(v\d+\/(?:communities\/[^/]+\/)?polls\/([^/]+))\/(?:inviteManifest|inviteClaims\/([^/]+))$/;
+
+// Who talks to whom: older clients list every DM room under both users' public nodes.
+const DM_INDEX = /^v\d+\/users\/[^/]+\/rooms(?:\/|$)/;
+// Nodes whose keys or children give away DM pairs or invite codes when read whole.
+const LISTING_PRIVATE = /^v\d+\/(?:chats|(?:communities\/[^/]+\/)?polls\/[^/]+\/inviteCodesByCode)$/;
+const CODE_LIST = /^v\d+\/(?:communities\/[^/]+\/)?polls\/[^/]+\/inviteCodes(?:\/|$)/;
+
+/** Nodes that public reads (Gun, /db/soul, /db/search) never return. */
+export function isPrivateSoul(soul) {
+  return typeof soul === 'string' && (DM_INDEX.test(soul) || CODE_LIST.test(soul));
+}
+
+/** Nodes that may be read one key at a time, but not listed. */
+export function isUnlistableSoul(soul) {
+  return typeof soul === 'string' && LISTING_PRIVATE.test(soul);
+}
+
+/** Should this Gun `get` be ignored? */
+function privateRead(get) {
+  const soul = get?.['#'];
+  if (soul && typeof soul === 'object') return Object.values(soul).some((v) => PRIVATE_HINT.test(String(v)));
+  if (isPrivateSoul(soul)) return true;
+  return isUnlistableSoul(soul) && typeof get['.'] !== 'string';
+}
+
+/** A link inside the content tree must point at the child it is named after. */
+function badLink(soul, node) {
+  if (!CONTENT_TREE.test(soul) || !node || typeof node !== 'object') return false;
+  const index = CONTENT_INDEX.test(soul);
+  return Object.entries(node).some(([key, value]) => {
+    if (key === '_' || value === null || value === undefined) return false;
+    if (typeof value === 'object') return value['#'] !== `${soul}/${key}`;
+    return index; // an index holds links only
+  });
+}
+
+const PRIVATE_HINT = /rooms|chats|inviteCodes/;
 const DEFAULT_LIMITS = { perMinute: 6, perHour: 60 };
-const KNOWN_CAP = 100_000;
 // Generous on purpose: device clocks that are hours off keep working.
 const MAX_STATE_AHEAD_MS = 24 * 60 * 60 * 1000;
 
@@ -40,8 +95,8 @@ export function classifySoul(soul) {
 
 /**
  * @param {object} opts
- * @param {(soul: string) => Promise<boolean>} opts.soulExists  true if the durable store (MySQL)
- *   holds this soul as real content (a row with createdAt)
+ * @param {(soul: string) => Promise<object|null|undefined>} opts.loadRecord  the stored node for a soul,
+ *   null when there is none, undefined when the store cannot answer (writes to it are then let through)
  * @param {(soul: string, node: object) => boolean} [opts.isBlocked]  moderation blocklist check
  * @param {'enforce'|'log'} [opts.mode]
  * @param {{perMinute:number, perHour:number}} [opts.limits]
@@ -50,7 +105,7 @@ export function classifySoul(soul) {
  */
 export function createContentFirewall(opts) {
   const {
-    soulExists,
+    loadRecord,
     isBlocked = () => false,
     mode = 'enforce',
     limits = DEFAULT_LIMITS,
@@ -59,12 +114,19 @@ export function createContentFirewall(opts) {
     nearby = null, // optional createNearbyFirewall() — location records under <ns>/nearby
   } = opts;
 
-  const known = new Set();
+  const recent = new Map(); // soul -> record accepted moments ago, before the store has it
   const creations = new Map(); // ip -> [{ t, key }]
 
-  function remember(soul) {
-    if (known.size >= KNOWN_CAP) known.delete(known.values().next().value);
-    known.add(soul);
+  async function stored(soul) {
+    let rec;
+    try { rec = await loadRecord(soul); } catch { rec = undefined; }
+    return rec || recent.get(soul) || rec;
+  }
+
+  function rememberRecord(soul, node) {
+    if (recent.size >= 5_000) recent.delete(recent.keys().next().value);
+    const { _, ...fields } = node;
+    recent.set(soul, fields);
   }
 
   // Root and community copies of one item share an id: charge it once.
@@ -98,8 +160,35 @@ export function createContentFirewall(opts) {
   async function checkNode(soul, node, ip) {
     if (isBlocked(soul, node)) return 'blocked';
     if (stateTooFarAhead(node, now())) return 'state-too-far-ahead';
+    if (DM_INDEX.test(soul)) return 'private-index';
+    if (STRAY_CONTENT.test(soul)) return 'bad-path';
+    if (badLink(soul, node)) return 'foreign-link';
+    if (!node || typeof node !== 'object') return null;
+
+    const option = OPTION_SOUL.exec(soul);
+    if (option) return checkOption(soul, node, option[1], option[2]);
+    const invite = INVITE_SOUL.exec(soul);
+    if (invite) return checkInvite(soul, node, invite[1], invite[2], invite[3]);
+
     const content = classifySoul(soul);
-    if (!content || !node || typeof node !== 'object' || known.has(soul)) return null;
+    if (!content) return null;
+
+    const existing = await stored(soul);
+    if (existing === undefined) return null;
+    if (existing && existing.createdAt) return checkContentUpdate(content.kind, existing, node);
+
+    // New here. Another copy of the same item (root and community paths share ids) sets the terms.
+    const community = COMMUNITY_SOUL.exec(soul);
+    const ns = soul.slice(0, soul.indexOf('/'));
+    const plural = PLURAL[content.kind];
+    let siblingSoul = null;
+    if (community) siblingSoul = `${ns}/${plural}/${content.id}`;
+    else if (typeof node.communityId === 'string' && node.communityId) siblingSoul = `${ns}/communities/${node.communityId}/${plural}/${content.id}`;
+    const sibling = siblingSoul ? await stored(siblingSoul) : null;
+    if (sibling && isCompleteRecord(content.kind, sibling)) {
+      const clash = checkContentUpdate(content.kind, sibling, node);
+      if (clash) return clash;
+    }
 
     const stamped = verifyContentPow({
       kind: content.kind,
@@ -108,19 +197,43 @@ export function createContentFirewall(opts) {
       authorId: typeof node.authorId === 'string' ? node.authorId : '',
       powNonce: node.powNonce,
     }, { fresh: true, now: now() });
+    if (!stamped) return 'content-pow-required';
 
-    if (stamped) {
-      if (!underRateLimit(ip, `${content.kind}:${content.id}`)) return 'rate-limited';
-      remember(soul);
-      return null;
+    if (node.id !== undefined && node.id !== content.id) return 'id-mismatch';
+    if (community && typeof node.communityId === 'string' && node.communityId !== community[2]) return 'community-mismatch';
+    const err = checkContentCreation(content.kind, node);
+    if (err) return err;
+    if (!underRateLimit(ip, `${content.kind}:${content.id}`)) return 'rate-limited';
+    rememberRecord(soul, node);
+    return null;
+  }
+
+  // An option's id and text are fixed once written, and a poll that has its options gets no more.
+  async function checkOption(soul, node, pollSoul, key) {
+    if (node.text === undefined && node.id === undefined) return null;
+    const existing = await stored(soul);
+    if (existing === undefined) return null;
+    if (existing && (existing.id || existing.text)) {
+      const clash = ['id', 'text'].some((f) => node[f] !== undefined && existing[f] && String(node[f]) !== String(existing[f]));
+      return clash ? 'author-signature-required' : null;
     }
+    const index = await stored(`${pollSoul}/options`);
+    const keys = index ? Object.keys(index).filter((k) => k !== '_') : [];
+    return keys.length >= 2 && !keys.includes(key) ? 'author-signature-required' : null;
+  }
 
-    // Unstamped or stale: only allowed for content the relay already holds
-    // (edits, legacy items re-synced by peers).
-    let exists = false;
-    try { exists = await soulExists(soul); } catch { exists = false; }
-    if (exists) { remember(soul); return null; }
-    return 'content-pow-required';
+  // Invite records are signed: the list by the poll's author, each claim by the code's own key.
+  async function checkInvite(soul, node, pollSoul, pollId, key) {
+    const existing = await stored(soul);
+    if (existing === undefined) return null;
+    if (key) {
+      const next = readInviteClaim(node, pollId, key);
+      if (!next) return 'invite-signature-required';
+      return inviteClaimReplaces(next, readInviteClaim(existing, pollId, key)) ? null : 'invite-already-used';
+    }
+    const poll = await stored(pollSoul);
+    if (!readInviteManifest(node, pollId, poll?.authorPubkey)) return 'invite-signature-required';
+    return existing?.json && existing.json !== node.json ? 'author-signature-required' : null;
   }
 
   /**
@@ -133,7 +246,7 @@ export function createContentFirewall(opts) {
   async function filterFrame(raw, ip) {
     const text = typeof raw === 'string' ? raw : raw?.toString?.();
     // Cheap skip for frames that cannot hold a put, whichever way the key is spelled in JSON.
-    if (typeof text !== 'string' || (!text.includes('put') && !text.includes('\\u'))) return { raw, rejected: [] };
+    if (typeof text !== 'string' || (!text.includes('put') && !text.includes('\\u') && !PRIVATE_HINT.test(text))) return { raw, rejected: [] };
     let parsed;
     try { parsed = JSON.parse(text); } catch { return mode === 'enforce' ? { raw: null, rejected: [] } : { raw, rejected: [] }; }
     const list = Array.isArray(parsed) ? parsed : [parsed];
@@ -145,6 +258,7 @@ export function createContentFirewall(opts) {
     for (const msg of list) {
       // Gun batches are arrays of message objects; nothing else in one is a message.
       if (mode === 'enforce' && (!msg || typeof msg !== 'object' || Array.isArray(msg))) { dropped = true; continue; }
+      if (mode === 'enforce' && msg?.get && privateRead(msg.get)) { dropped = true; continue; }
       const put = msg && typeof msg === 'object' ? msg.put : null;
       if (!put || typeof put !== 'object') { kept.push(msg); continue; }
       hasPut = true;

@@ -287,7 +287,7 @@ class ChatService {
   private receiving = 0;
   private retryingReceive = false; // senderId → tail of chain
   private clearedRooms        = new Set<string>();                // rooms user cleared
-  private clearMarkerReset    = new Set<string>();                // rooms whose Gun cleared-marker we already reset
+  private clearMarkerReset    = new Set<string>();                // rooms whose cleared-marker we already reset
 
   // ── Presence ──────────────────────────────────────────────────────────────
   private presenceTimer:             number | null = null;
@@ -305,8 +305,6 @@ class ChatService {
   public onIdentityState: ((d: { userId: string; state: IdentityState }) => void) | null = null;
   public onRecipientKeyChange: ((d: { userId: string; available: boolean }) => void) | null = null;
   public onPeerPresence:       ((d: { userId: string; online: boolean; ts: number }) => void) | null = null;
-  // WebRTC signaling via chat relay WS
-  public onRtcSignal: ((d: { from: string; payload: any }) => void) | null = null;
 
   suppressOffline(ms = 30_000): () => void {
     if (ms === 0) { this._offlineSuppressed = false; return () => {}; }
@@ -550,14 +548,13 @@ class ChatService {
 
 
 
-  private indexRoom(roomId: string, ...ids: string[]) {
-    try {
-      const gun = GunService.getGun();
-      for (const id of ids) {
-        if (id) gun.get('users').get(id).get('rooms').get(roomId)
-          .put({ roomId, updatedAt: Date.now() });
-      }
-    } catch { }
+  private clearedKey(roomId: string) { return `chat-cleared:${this.userId}:${roomId}`; }
+
+  /** Stop accepting re-synced messages of a conversation the user just deleted, until they write in it again. */
+  async markRoomCleared(roomId: string): Promise<void> {
+    this.clearedRooms.add(roomId);
+    this.clearMarkerReset.delete(roomId);
+    await StorageService.setMetadata(this.clearedKey(roomId), Date.now()).catch(() => {});
   }
 
   // ── Local storage ─────────────────────────────────────────────────────────
@@ -673,9 +670,10 @@ class ChatService {
 
   private subscribeToRoomMessages(roomId: string): void {
     if (this.roomUnsubscribers.has(roomId)) return;
-    // Check deletion marker so re-synced Gun messages are skipped after a clear
-    gunOnce<any>(GunService.getGun().get('chat-deleted').get(roomId).get(this.userId), 1000)
-      .then(d => { if (d?.cleared) this.clearedRooms.add(roomId); })
+    // Re-synced Gun messages are skipped after a clear. The marker lives on this device only:
+    // when it was a public Gun node, anyone could write one and silence a conversation.
+    void StorageService.getMetadata(this.clearedKey(roomId))
+      .then(cleared => { if (cleared && !this.clearMarkerReset.has(roomId)) this.clearedRooms.add(roomId); })
       .catch(() => {});
 
     const gun = GunService.getGun();
@@ -826,7 +824,7 @@ class ChatService {
     // The cleared-marker only needs resetting once per conversation per session, not on every message.
     if (!this.clearMarkerReset.has(row.roomId)) {
       this.clearMarkerReset.add(row.roomId);
-      GunService.getGun().get('chat-deleted').get(row.roomId).get(this.userId).put(null as any);
+      void StorageService.setMetadata(this.clearedKey(row.roomId), null).catch(() => {});
     }
 
     void this.deliver(row).then(d => {
@@ -896,9 +894,8 @@ class ChatService {
       this.pushLiveFrame(recipientId, row.id, envelope, row.timestamp);
       // Gun is the offline/persistence fallback only. Never make the status update (or the
       // next outbox row) wait up to 8s for a Gun ack that the live WS path doesn't need.
-      void gunPut(this.roomNode(row.roomId).get(row.id), record).then(ack => {
-        if (ack.ok) this.indexRoom(row.roomId, this.userId, recipientId);
-      });
+      // Nothing else is published: a per-user list of rooms would tell anyone who talks to whom.
+      void gunPut(this.roomNode(row.roomId).get(row.id), record);
       error = 'Sent; awaiting recipient receipt';
     } catch (e) {
       if (e instanceof DMIdentityError) this.onIdentityState?.({userId:recipientId,state:e.state});
@@ -1565,9 +1562,6 @@ class ChatService {
         this.onTyping?.({ from: data.from, isTyping: !!data.isTyping });
         break;
 
-      case 'rtc-signal':
-        if (data.from && data.payload) this.onRtcSignal?.({ from: data.from, payload: data.payload });
-        break;
 
       case 'chat-delivered': {
         // The relay's ack means only "stored and will be forwarded". It is NOT proof the recipient
@@ -1653,12 +1647,6 @@ class ChatService {
     if (this.ws?.readyState === WebSocket.OPEN)
       this.ws.send(JSON.stringify({ type: 'chat-typing', recipientId, isTyping }));
   }
-
-  sendRtcSignal(toUserId: string, payload: Record<string, any>): void {
-    if (this.ws?.readyState === WebSocket.OPEN)
-      this.ws.send(JSON.stringify({ type: 'rtc-signal', to: toUserId, payload }));
-  }
-
 
   // Returns true if the room has any received (incoming) messages not yet read.
   // Used to guard markAsRead calls so we never send chat-read when there's nothing to ack.

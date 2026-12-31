@@ -42,6 +42,7 @@ import { KeyVaultService } from './keyVaultService';
 import { StorageService } from './storageService';
 import { gunPut, gunOnce, gunReadChildren, verifySoulOnRelay, toGunRecord } from '../utils/gunAsync';
 import { canonicalJSON } from '../../shared-validation/canonical.js';
+import { commentEditPayload } from '../../shared-validation/commentEdit.js';
 import { ContentPowService } from './contentPowService';
 import { HumanGateService } from './humanGateService';
 import type { Comment, StoredComment, SyncStatus } from '../types/social';
@@ -153,6 +154,19 @@ async function signComment(comment: Comment): Promise<void> {
   }
 }
 
+/**
+ * Prove to relays that the author made this change. Must run last, over the record as it will be
+ * published: for encrypted comments that is the ciphertext, which relays can check without the key.
+ */
+async function signEdit(comment: Comment): Promise<void> {
+  try {
+    const keyPair = await KeyService.getKeyPair();
+    comment.editSignature = CryptoService.sign(commentEditPayload(redactForStorage(comment)), keyPair.privateKey);
+  } catch (err) {
+    console.warn('[CommentService] Failed to sign edit:', err);
+  }
+}
+
 export function verifyCommentSignature(comment: Comment): 'verified' | 'unverified' | 'unsigned' {
   if (!comment.authorPubkey || !comment.contentSignature) return 'unsigned';
   try {
@@ -261,9 +275,12 @@ function toGunComment(comment: Comment): Record<string, string | number | boolea
     contentSignature: c.contentSignature,
     canonVersion: c.canonVersion,
     powNonce: c.powNonce,
-    isEncrypted: c.isEncrypted ? true : undefined,
-    encryptedContent: c.encryptedContent,
-    authTag: c.authTag,
+    // An edit replaces the record on the relay field by field, so it has to say "no longer
+    // encrypted" outright: a deleted comment used to keep its old ciphertext.
+    isEncrypted: c.isEncrypted ? true : (c.edited ? false : undefined),
+    encryptedContent: c.encryptedContent ?? (c.edited ? '' : undefined),
+    authTag: c.authTag ?? (c.edited ? '' : undefined),
+    editSignature: c.editSignature,
     // Namespace tag written into the Gun node — see belongsToNamespace().
     dataVersion: GUN_NAMESPACE,
   });
@@ -310,6 +327,7 @@ function fromGunComment(raw: any, fallbackPostId?: string): Comment | null {
     authorPubkey: typeof raw.authorPubkey === 'string' ? raw.authorPubkey : undefined,
     contentSignature: typeof raw.contentSignature === 'string' ? raw.contentSignature : undefined,
     canonVersion: Number(raw.canonVersion) || undefined,
+    editSignature: typeof raw.editSignature === 'string' ? raw.editSignature : undefined,
     powNonce: Number.isSafeInteger(Number(raw.powNonce)) && raw.powNonce !== null && raw.powNonce !== '' ? Number(raw.powNonce) : undefined,
     isEncrypted: raw.isEncrypted === true,
     encryptedContent: typeof raw.encryptedContent === 'string' ? raw.encryptedContent : undefined,
@@ -577,6 +595,7 @@ export async function editComment(commentId: string, newContent: string): Promis
     edited.authTag = undefined;
     await encryptForCommunity(edited);
   }
+  await signEdit(edited);
 
   const stored = await StorageService.getComment(commentId);
   await StorageService.saveComment(toStored(edited, {
@@ -606,6 +625,9 @@ export async function deleteComment(commentId: string): Promise<void> {
     authTag: undefined,
     isEncrypted: false,
   };
+  // The text changed, so the old signature no longer fits: unsigned tombstones look like tampering.
+  await signComment(tombstoned);
+  await signEdit(tombstoned);
 
   await StorageService.saveComment(toStored(tombstoned, {
     syncStatus: 'pending',

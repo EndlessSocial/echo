@@ -237,7 +237,7 @@ export class NameRecoveryService {
     if (!resolved.owner) {
       try {
         const { TrustService } = await import('./trustService');
-        legacyUnsigned = (await TrustService.resolveUsernameOwner(username)) === me;
+        legacyUnsigned = await TrustService.isUnsignedNameMine(username);
       } catch { /* offline: leave false */ }
     }
     return {

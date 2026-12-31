@@ -91,11 +91,8 @@ export function generatePollHTML(poll) {
 
 // ─── DB fetch helpers (for SSR) ────────────────────────────────────────────────
 export async function fetchPostFromDB(postId) {
-  const escaped = postId.replace(/[%_\\]/g, '\\$&');
-  const rows = await queryMySQL(
-    `SELECT soul, data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? OR soul LIKE ? ESCAPE ? OR soul = ? OR soul = ? LIMIT 10`,
-    [`v2/%/posts/${escaped}`, '\\', `communities/%/posts/${escaped}`, '\\', `v2/posts/${postId}`, `posts/${postId}`]
-  );
+  // Only the active namespace: legacy paths have no write checks, so anyone could set a link preview.
+  const rows = await queryMySQL('SELECT data FROM gun_nodes WHERE soul = ? LIMIT 1', [`${NAMESPACE}/posts/${postId}`]);
   if (!rows) return null;
   for (const row of rows) {
     try {
@@ -111,16 +108,13 @@ export async function fetchPostFromDB(postId) {
 }
 
 export async function fetchPollFromDB(pollId) {
-  const escaped = pollId.replace(/[%_\\]/g, '\\$&');
-  const rows = await queryMySQL(
-    `SELECT soul, data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? OR soul LIKE ? ESCAPE ? OR soul = ? OR soul = ? LIMIT 10`,
-    [`v2/%/polls/${escaped}`, '\\', `communities/%/polls/${escaped}`, '\\', `v2/polls/${pollId}`, `polls/${pollId}`]
-  );
+  // Only the active namespace: legacy paths have no write checks, so anyone could set a link preview.
+  const rows = await queryMySQL('SELECT data FROM gun_nodes WHERE soul = ? LIMIT 1', [`${NAMESPACE}/polls/${pollId}`]);
   if (!rows) return null;
   for (const row of rows) {
     try {
       const d = JSON.parse(row.data);
-      if (d?.question) return {
+      if (d?.question && !d.isPrivate) return {
         id: d.id || pollId, communityId: d.communityId || '',
         authorName: d.authorName || 'Anonymous', question: d.question,
         description: d.description || '', totalVotes: d.totalVotes || 0, createdAt: d.createdAt || Date.now(),

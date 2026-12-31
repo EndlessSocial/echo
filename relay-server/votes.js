@@ -2,12 +2,14 @@
 import { sanitizeId, parseBodyWithLimit, sendError, validateHttpRequest, verifyContentHash, verifySignature, verifyHashcashPoW, ErrorCodes, makeError, replayProtector } from './config.js';
 import {
   voteRegistry, voteRegistryOperational, pollPolicyRegistry,
-  commitVoteSlot, reserveVoteSlot, saveVoteRegistrySync, MAX_VOTE_REGISTRY,
+  commitVoteSlot, reserveVoteSlot, saveVoteRegistrySync,
   RECEIPT_LOG_FILE, normalizePollPolicyRecord,
 } from './persistence.js';
 import { db, queryMySQL } from './db.js';
 import { getSecureSession } from './auth.js';
 import { fs } from './config.js';
+import { NAMESPACE } from '../shared-validation/namespace.js';
+import { contentSignatureValid } from '../shared-validation/authorship.js';
 
 // ─── Sealed request validation ────────────────────────────────────────────────
 export function validateSealedRequest(endpoint, data, schemaEndpoint = null) {
@@ -44,26 +46,28 @@ export async function resolveVoteKeysForRequest(req, pollId, deviceId, voterPubk
     const userSub = sanitizeId(String(user?.sub || ''), 128);
     if (!userSub) return { ok: false, status: 401, reason: 'authentication required for this poll' };
     const provider = sanitizeId(String(user?.provider || 'oauth'), 32) || 'oauth';
-    return { ok: true, identityKey: `${pollId}:oauth:${provider}:${userSub}`, legacyKey: null };
+    return { ok: true, identityKey: `${pollId}:oauth:${provider}:${userSub}` };
   }
-  const pub = String(voterPubkey || '').trim();
-  const identityKey = pub ? `${pollId}:${pub}` : `${pollId}:${deviceId}`;
-  const legacyKey   = deviceId && identityKey !== `${pollId}:${deviceId}` ? `${pollId}:${deviceId}` : null;
-  return { ok: true, identityKey, legacyKey };
+  // The key signed the request, so it is the voter. The device id is just a claim, and a public one
+  // (every vote event carries it): it must never mark somebody else as having voted.
+  const pub = String(voterPubkey || '').trim().toLowerCase();
+  if (!pub) return { ok: false, status: 401, reason: 'missing signer public key' };
+  return { ok: true, identityKey: `${pollId}:${pub}` };
 }
 
 // ─── Poll policy owner lookup (DB) ───────────────────────────────────────────
+// The owner is whoever signed the poll itself. Only records in the active namespace count: anyone can
+// create a node with any authorPubkey, and legacy paths have no write checks at all.
 export async function fetchPollPolicyOwnerRecord(pollId) {
   if (!db || !pollId) return null;
-  const escaped = pollId.replace(/[%_\\]/g, '\\$&');
-  const rows = await queryMySQL(
-    `SELECT data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? OR soul LIKE ? ESCAPE ? OR soul = ? OR soul = ? LIMIT 10`,
-    [`v2/communities/%/polls/${escaped}`, '\\', `communities/%/polls/${escaped}`, '\\', `v2/polls/${pollId}`, `polls/${pollId}`]
-  );
+  const rows = await queryMySQL(`SELECT data FROM gun_nodes WHERE soul = ? LIMIT 1`, [`${NAMESPACE}/polls/${pollId}`]);
   for (const row of rows || []) {
     try {
       const d = JSON.parse(row.data);
       if (!d?.id || String(d.id) !== pollId) continue;
+      // The signature of an encrypted poll covers text the relay cannot read; its author key is
+      // fixed by the Gun relay from the first write on (shared-validation/authorship.js).
+      if (d.isEncrypted !== true && !contentSignatureValid('poll', d)) continue;
       const authorPubkey = sanitizeId(String(d.authorPubkey || ''), 130);
       if (authorPubkey) return { authorPubkey, authorId: sanitizeId(String(d.authorId || ''), 128) };
     } catch {}
@@ -103,8 +107,8 @@ export function handleVoteCommit(req, res, routePath, validationEndpoint = 'vote
         res.end(JSON.stringify({ ok: false, reason: keyResult.reason }));
         return;
       }
-      const { identityKey, legacyKey } = keyResult;
-      if (voteRegistry.has(identityKey) || (legacyKey && voteRegistry.has(legacyKey))) {
+      const { identityKey } = keyResult;
+      if (voteRegistry.has(identityKey)) {
         res.writeHead(200, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: true, alreadyRecorded: true }));
         return;
@@ -114,10 +118,6 @@ export function handleVoteCommit(req, res, routePath, validationEndpoint = 'vote
         res.writeHead(409, { 'Content-Type': 'application/json' });
         res.end(JSON.stringify({ ok: false, reason: commitResult.reason }));
         return;
-      }
-      if (legacyKey && voteRegistry.size < MAX_VOTE_REGISTRY) {
-        voteRegistry.add(legacyKey);
-        saveVoteRegistrySync();
       }
       // Chain cross-check
       if (db) {

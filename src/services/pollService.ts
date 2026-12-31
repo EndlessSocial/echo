@@ -12,6 +12,10 @@ import { AuditService } from './auditService';
 import type { Poll, PollOption, VoteTrustPolicy } from '../types/poll';
 import { BoundedMap } from '../utils/boundedMap';
 import { verifyPollSignature } from '../utils/pollSignature';
+import {
+  INVITE_CODE_LENGTH, buildInviteClaim, buildInviteManifest, inviteClaimReplaces, inviteKeyPair,
+  normalizeInviteCode, readInviteClaim, readInviteManifest, type InviteClaim, type SignedRecord,
+} from '../../shared-validation/pollInvites.js';
 
 // Re-exported for backward compatibility вЂ” `src/types/poll.ts` is now the
 // single source of truth for these types; import from there in new code.
@@ -27,6 +31,8 @@ function getGunRelayBase(): string {
 
 const pollActiveListeners = new Map<string, any>();
 const PENDING_INVITE_FINALIZATIONS_KEY = 'interpoll_pending_invite_finalizations';
+/** Codes of the private polls made on this device. They exist nowhere else: the network only has their keys. */
+const inviteCodesKey = (pollId: string) => `poll-invite-codes:${pollId}`;
 const LOCAL_POLLS_META_KEY = 'interpoll-local-polls-v1';
 const LOCAL_POLLS_TOMBSTONES_META_KEY = 'interpoll-local-polls-tombstones-v1';
 const LOCAL_POLL_BACKUP_TTL_MS = 30 * 60 * 1000;
@@ -224,6 +230,7 @@ export class PollService {
         this.republishAttempts.set(poll.id, (this.republishAttempts.get(poll.id) || 0) + 1);
         const { record, optionsMap } = this.toGunPollRecord(poll);
         this.warmPollCache(record, optionsMap);
+        if (poll.isPrivate) void this.publishInviteManifest(poll).catch(() => {});
         await new Promise((resolve) => setTimeout(resolve, 3000));
         const recheck = await this.verifyRelayPersistence(poll.id, 8000);
         if (recheck === true) {
@@ -687,9 +694,17 @@ export class PollService {
   }
 
   // в”Ђв”Ђ API poll fetch (metadata fallback only; vote totals are ignored) в”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђв”Ђ
+  /** Codes seen in invite links, so the relay will show their private polls. Memory only. */
+  private static inviteCodeHints = new BoundedMap<string, string>({ maxSize: 50, ttlMs: 60 * 60_000 });
+  static rememberInviteCode(pollId: string, code: string): void {
+    const normalized = normalizeInviteCode(code);
+    if (pollId && normalized) this.inviteCodeHints.set(pollId, normalized);
+  }
+
   private static async loadPollFromAPI(pollId: string): Promise<{ pollData: any | null; options: PollOption[] }> {
     try {
-      const res = await fetch(`${getApiBase()}/api/poll/${pollId}`, {
+      const code = this.inviteCodeHints.get(pollId);
+      const res = await fetch(`${getApiBase()}/api/poll/${pollId}${code ? `?code=${encodeURIComponent(code)}` : ''}`, {
         headers: { 'Cache-Control': 'stale-while-revalidate=30' },
       });
       if (!res.ok) return { pollData: null, options: [] };
@@ -1277,7 +1292,7 @@ export class PollService {
     if (writesTimedOut) {
       logPollDebug('create', 'Relay did not acknowledge in time; poll is saved locally and will be republished', { pollId });
     }
-    // Private polls: fill-if-missing for invite codes, run on reconnect only.
+    // Private polls: publish the invite keys again once the relay is back (idempotent).
     let inviteRepair: (() => Promise<void>) | null = null;
 
     if (poll.isPrivate) {
@@ -1285,105 +1300,20 @@ export class PollService {
       const safeInviteCount = Number.isFinite(rawInviteCount) ? rawInviteCount : 20;
       const inviteCount = Math.max(1, Math.min(200, Math.trunc(safeInviteCount)));
       const inviteCodes = this.generateInviteCodes(inviteCount);
-      const codesMap: Record<string, any> = {};
-      inviteCodes.forEach((code, i) => { codesMap[i] = { code, used: false }; });
-      const inviteCodesWriteOptions = { ...createWriteOptions, resolveOnTimeout: true } as const;
-      const countStoredInviteCodes = (value: any): number => {
-        if (!value || typeof value !== 'object') return 0;
-        return Object.entries(value).filter(([key, entry]) => (
-          key !== '_' && Boolean(entry && typeof entry === 'object' && typeof (entry as Record<string, any>).code === 'string')
-        )).length;
-      };
-      const mainByCode      = this.getPollPath(pollId).get('inviteCodesByCode');
-      const communityByCode = communityPolls.get(pollId).get('inviteCodesByCode');
-      const byCodeWriteOptions = { timeoutMs: 4000, resolveOnTimeout: true } as const;
-      const byCodeWriteDeadline = Date.now() + 45000;
-      const byCodeChunkSize = 20;
-      const normalizedCodes = inviteCodes.map((code) => code.trim().toUpperCase()).filter(Boolean);
-      if (writesTimedOut) {
-        // The relay isn't answering: read-backs (chained Gun reads) can't
-        // succeed, so retrying them only made a private poll take ~90s.
-        // Write everything once into the local graph.
-        this.getPollPath(pollId).get('inviteCodes').put(this.sanitizeForGun(codesMap));
-        communityPolls.get(pollId).get('inviteCodes').put(this.sanitizeForGun(codesMap));
-        for (const codeKey of normalizedCodes) {
-          mainByCode.get(codeKey).put({ used: false });
-          communityByCode.get(codeKey).put({ used: false });
-        }
-        // On reconnect, fill in only entries the relay is missing. Never
-        // re-put one that exists: Gun is last-write-wins, so writing
-        // { used: false } again would revive a code a voter already used.
-        const createdAt = Date.now();
-        inviteRepair = async () => {
-          if (Date.now() - createdAt > 10 * 60_000) return;
-          for (const node of [this.getPollPath(pollId).get('inviteCodes'), communityPolls.get(pollId).get('inviteCodes')]) {
-            if (!(await this.onceNode<any>(node, 1500))) node.put(this.sanitizeForGun(codesMap));
-          }
-          for (const codeKey of normalizedCodes) {
-            for (const node of [mainByCode.get(codeKey), communityByCode.get(codeKey)]) {
-              if (!(await this.onceNode<any>(node, 1500))) node.put({ used: false });
-            }
-          }
-        };
-      } else {
-        const inviteCodesListDeadline = Date.now() + 30000;
-        let listConfirmed = false;
-        for (let attempt = 1; attempt <= 3 && !listConfirmed && Date.now() < inviteCodesListDeadline; attempt += 1) {
-          await Promise.all([
-            this.putPromise(this.getPollPath(pollId).get('inviteCodes'), codesMap, { ...inviteCodesWriteOptions, label: `invite codes write (attempt ${attempt})` }),
-            this.putPromise(communityPolls.get(pollId).get('inviteCodes'), codesMap, { ...inviteCodesWriteOptions, label: `community invite codes write (attempt ${attempt})` }),
-          ]);
-          const [rootList, communityList] = await Promise.all([
-            this.onceNode<any>(this.getPollPath(pollId).get('inviteCodes'), 1200),
-            this.onceNode<any>(communityPolls.get(pollId).get('inviteCodes'), 1200),
-          ]);
-          const rootCount = countStoredInviteCodes(rootList);
-          const communityCount = countStoredInviteCodes(communityList);
-          listConfirmed = rootCount >= inviteCodes.length && communityCount >= inviteCodes.length;
-          if (!listConfirmed) {
-            await new Promise((resolve) => setTimeout(resolve, 250));
-          }
-        }
-        if (!listConfirmed) {
-          logPollDebug('create', 'Invite code list write timed out вЂ” will sync on relay reconnect', { pollId });
-        }
-        for (let start = 0; start < normalizedCodes.length; start += byCodeChunkSize) {
-          let pendingCodes = normalizedCodes.slice(start, start + byCodeChunkSize);
-          for (let attempt = 1; pendingCodes.length > 0 && attempt <= 3 && Date.now() < byCodeWriteDeadline; attempt += 1) {
-            await Promise.all(
-              pendingCodes.flatMap((codeKey) => ([
-                this.putPromise(mainByCode.get(codeKey), { used: false }, { ...byCodeWriteOptions, label: `invite by-code write (${codeKey})` }),
-                this.putPromise(communityByCode.get(codeKey), { used: false }, { ...byCodeWriteOptions, label: `community invite by-code write (${codeKey})` }),
-              ])),
-            );
-
-            const checks = await Promise.all(
-              pendingCodes.map(async (codeKey) => {
-                const [mainEntry, communityEntry] = await Promise.all([
-                  this.onceNode<any>(mainByCode.get(codeKey), 800),
-                  this.onceNode<any>(communityByCode.get(codeKey), 800),
-                ]);
-                const mainOk = Boolean(mainEntry && typeof mainEntry === 'object');
-                const communityOk = Boolean(communityEntry && typeof communityEntry === 'object');
-                return { codeKey, ok: mainOk && communityOk };
-              }),
-            );
-            pendingCodes = checks.filter((item) => !item.ok).map((item) => item.codeKey);
-            if (pendingCodes.length > 0) {
-              await new Promise((resolve) => setTimeout(resolve, 200));
-            }
-          }
-          if (pendingCodes.length > 0) {
-            logPollDebug('create', 'Invite by-code entries timed out', { pollId, pendingCodes: pendingCodes.length }); // non-fatal: will sync
-          }
-        }
-      }
+      await StorageService.setMetadata(inviteCodesKey(pollId), inviteCodes);
+      const publishing = this.publishInviteManifest(poll).catch((err) => {
+        logPollDebug('create', 'Invite manifest write failed', { pollId, error: String(err) });
+        return false;
+      });
+      // A relay that just ignored the poll won't answer this either: don't make the user wait for it.
+      const published = writesTimedOut ? false : await publishing;
+      if (!published) inviteRepair = async () => { await this.publishInviteManifest(poll); };
       (poll as any).inviteCodes = inviteCodes;
       logPollDebug('create', 'Private invite codes generated', { pollId, inviteCount });
     }
 
 
-    if (writesTimedOut) this.scheduleCreateRepair(gunPoll, optionsMap, inviteRepair);
+    if (writesTimedOut || inviteRepair) this.scheduleCreateRepair(gunPoll, optionsMap, inviteRepair);
 
     const relayConfirmed = await this.verifyRelayPersistence(pollId);
     // Without the relay's own answer, a connected socket that never ACKed is not a confirmation.
@@ -1769,9 +1699,101 @@ export class PollService {
     return { ...patch, delivery: publication.status };
   }
 
+  // ── Invites (private polls) ───────────────────────────────────────────────
+  // See shared-validation/pollInvites.js: the network holds one public key per code, listed by the poll's
+  // author, and one signed claim per used code. Polls made before that have plaintext codes in Gun.
+
+  private static inviteNodes(poll: Pick<Poll, 'id' | 'communityId'>): any[] {
+    const nodes = [this.getPollPath(poll.id)];
+    if (poll.communityId) nodes.push(this.getCommunityPollPath(poll.communityId, poll.id));
+    return nodes;
+  }
+
+  /** (Re)publish the invite keys of a poll made on this device. */
+  private static async publishInviteManifest(poll: Poll): Promise<boolean> {
+    const codes = await StorageService.getMetadata(inviteCodesKey(poll.id));
+    if (!Array.isArray(codes) || codes.length === 0) return false;
+    const { KeyService } = await import('./keyService');
+    const { privateKey, publicKey } = await KeyService.getKeyPair();
+    if (publicKey !== poll.authorPubkey) return false;
+    const manifest = buildInviteManifest(poll.id, codes, privateKey);
+    let lastError: unknown = null;
+    // A relay takes the list only once it holds the poll, whose own write may still be landing.
+    for (const wait of [0, 500, 2_000]) {
+      if (wait) await new Promise((resolve) => setTimeout(resolve, wait));
+      try {
+        await Promise.all(this.inviteNodes(poll).map((node) => this.putPromise(node.get('inviteManifest'), manifest, { timeoutMs: 6_000, label: 'invite manifest write' })));
+        return true;
+      } catch (err) { lastError = err; }
+    }
+    throw lastError;
+  }
+
+  /** The poll's invite keys, or null when it has no valid list (a poll made before signed invites). */
+  private static async loadInviteKeys(poll: Poll): Promise<string[] | null> {
+    const records = await Promise.all(this.inviteNodes(poll).map((node) => this.onceNode<SignedRecord>(node.get('inviteManifest'), 2_500)));
+    for (const record of records) {
+      const keys = readInviteManifest(record, poll.id, poll.authorPubkey);
+      if (keys) return keys;
+    }
+    return null;
+  }
+
+  /** The claim on one code. Unsigned or foreign records are ignored, so nobody can block a code they don't hold. */
+  private static async loadInviteClaim(poll: Pick<Poll, 'id' | 'communityId'>, key: string): Promise<InviteClaim | null> {
+    const records = await Promise.all(this.inviteNodes(poll).map((node) => this.onceNode<SignedRecord>(node.get('inviteClaims').get(key), 1_500)));
+    return records.reduce<InviteClaim | null>((best, record) => {
+      const claim = readInviteClaim(record, poll.id, key);
+      return claim && inviteClaimReplaces(claim, best) ? claim : best;
+    }, null);
+  }
+
+  private static async writeInviteClaim(poll: Poll, code: string, fields: { state: InviteClaim['state']; reservationId: string; reservedUntil?: number }): Promise<void> {
+    const { KeyService } = await import('./keyService');
+    const { key, record } = buildInviteClaim({ pollId: poll.id, code, voter: await KeyService.getPublicKeyHex(), ...fields });
+    await Promise.all(this.inviteNodes(poll).map((node) => this.putPromise(node.get('inviteClaims').get(key), record)));
+  }
+
+  private static claimBlocks(claim: InviteClaim | null, me: string): string | null {
+    if (claim?.state === 'used') return 'Invite code already used';
+    if (claim?.state === 'reserved' && claim.reservedUntil > Date.now() && claim.voter !== me) return 'Invite code is currently reserved by another voter';
+    return null;
+  }
+
+  /**
+   * In a private poll only votes by holders of a used invite code count. Anyone can still cast a signed
+   * vote, so the tally has to leave the uninvited ones out.
+   */
+  static async applyInvitedVoters(poll: Poll): Promise<void> {
+    if (!poll.isPrivate) return;
+    try {
+      // Polls injected from the REST API may lack the author's key.
+      const full = poll.authorPubkey ? poll : await this.loadPoll(poll.id);
+      const keys = full && await this.loadInviteKeys(full);
+      if (!keys) return;
+      const claims = await Promise.all(keys.map((key) => this.loadInviteClaim(poll, key)));
+      const { VoteTallyService } = await import('./voteTallyService');
+      VoteTallyService.restrictVoters(poll.id, new Set(claims.filter((c) => c && c.state !== 'free').map((c) => c!.voter)));
+    } catch (err) {
+      console.warn('[PollService] Could not load the invited voters:', err);
+    }
+  }
+
+  /** The author's view of their codes. Only the device that made the poll knows them. */
   static async getInviteCodes(pollId: string): Promise<{ code: string; used: boolean }[]> {
-    const codesNode = this.getPollPath(pollId).get('inviteCodes');
-    const data      = await this.onceNode<any>(codesNode, 2000);
+    const mine = await StorageService.getMetadata(inviteCodesKey(pollId));
+    if (Array.isArray(mine) && mine.length > 0) {
+      const poll = await this.loadPoll(pollId);
+      return Promise.all((mine as string[]).map(async (code) => {
+        const claim = await this.loadInviteClaim(poll ?? { id: pollId, communityId: '' }, inviteKeyPair(pollId, code).publicKey);
+        return { code, used: claim?.state === 'used' || (claim?.state === 'reserved' && claim.reservedUntil > Date.now()) };
+      }));
+    }
+    return this.getLegacyInviteCodes(pollId);
+  }
+
+  private static async getLegacyInviteCodes(pollId: string): Promise<{ code: string; used: boolean }[]> {
+    const data = await this.onceNode<any>(this.getPollPath(pollId).get('inviteCodes'), 2000);
     if (!data) return [];
     const now = Date.now();
     return Object.keys(data)
@@ -1780,111 +1802,62 @@ export class PollService {
       .filter(c => c.code);
   }
 
-  static async validateInviteCode(pollId: string, rawCode: string): Promise<void> {
-    const code = rawCode.trim().toUpperCase();
-    if (!code) throw new Error('Invite code is required');
-
-    const byCodeNode = this.getPollPath(pollId).get('inviteCodesByCode').get(encodeURIComponent(code));
-    const codeState = await this.onceNode<any>(byCodeNode, 1500);
-    if (!codeState) throw new Error('Invalid invite code');
-    if (codeState.used) throw new Error('Invite code already used');
-    if (codeState.reservedUntil && Number(codeState.reservedUntil) > Date.now()) {
-      throw new Error('Invite code is currently reserved by another voter');
-    }
+  /** Relays no longer list legacy codes, so each is looked up by itself. */
+  private static legacyCodeNodes(poll: Poll, code: string): any[] {
+    return this.inviteNodes(poll).map((node) => node.get('inviteCodesByCode').get(encodeURIComponent(code)));
   }
 
   static async consumeInviteCode(pollId: string, rawCode: string): Promise<string> {
-    const code = rawCode.trim().toUpperCase();
+    const code = normalizeInviteCode(rawCode);
     if (!code) throw new Error('Invite code is required');
-
-    const poll = await this.loadPoll(pollId);
+    const poll = await this.loadPollWithApiFallback(pollId);
     if (!poll) throw new Error('Poll not found');
 
-    const codeKey = encodeURIComponent(code);
-    const byCodeNode = this.getPollPath(pollId).get('inviteCodesByCode').get(codeKey);
-    const communityByCodeNode = poll.communityId
-      ? this.getCommunityPollPath(poll.communityId, pollId).get('inviteCodesByCode').get(codeKey)
-      : null;
-
-    const inviteCodes = await this.getInviteCodes(pollId);
-    const matchingIndex = inviteCodes.findIndex((entry) => entry.code.trim().toUpperCase() === code);
-    if (matchingIndex === -1) throw new Error('Invalid invite code');
-
-    const currentState = await this.onceNode<any>(byCodeNode, 1500);
-    if (!currentState) throw new Error('Invalid invite code');
-    if (currentState.used) throw new Error('Invite code already used');
-    if (currentState.reservedUntil && Number(currentState.reservedUntil) > Date.now()) {
-      throw new Error('Invite code is currently reserved by another voter');
-    }
-
-    const reservationId = `invite-${Date.now()}-${Math.random().toString(36).slice(2, 10)}`;
+    const reservationId = `invite-${crypto.randomUUID()}`;
     const reservedUntil = Date.now() + 30000;
-    const listEntry = { code, used: false, reservedUntil };
-    const mainCodesNode = this.getPollPath(pollId).get('inviteCodes').get(String(matchingIndex));
-    const updates: Promise<void>[] = [
-      this.putPromise(byCodeNode, { code, used: false, reservedBy: reservationId, reservedUntil }),
-      this.putPromise(mainCodesNode, listEntry),
-    ];
-
-    if (communityByCodeNode && poll.communityId) {
-      updates.push(this.putPromise(communityByCodeNode, { code, used: false, reservedBy: reservationId, reservedUntil }));
-      updates.push(
-        this.putPromise(
-          this.getCommunityPollPath(poll.communityId, pollId).get('inviteCodes').get(String(matchingIndex)),
-          listEntry,
-        ),
-      );
+    const keys = await this.loadInviteKeys(poll);
+    if (keys) {
+      const key = inviteKeyPair(pollId, code).publicKey;
+      if (!keys.includes(key)) throw new Error('Invalid invite code');
+      const { KeyService } = await import('./keyService');
+      const blocked = this.claimBlocks(await this.loadInviteClaim(poll, key), await KeyService.getPublicKeyHex());
+      if (blocked) throw new Error(blocked);
+      await this.writeInviteClaim(poll, code, { state: 'reserved', reservationId, reservedUntil });
+      if ((await this.loadInviteClaim(poll, key))?.reservationId !== reservationId) throw new Error('Invite code was claimed by another voter');
+      return reservationId;
     }
 
-    await Promise.all(updates);
-    const confirmedState = await this.onceNode<any>(byCodeNode, 1500);
-    if (confirmedState?.used || confirmedState?.reservedBy !== reservationId) {
-      throw new Error('Invite code was claimed by another voter');
-    }
+    const nodes = this.legacyCodeNodes(poll, code);
+    const current = await this.onceNode<any>(nodes[0], 1500);
+    if (!current) throw new Error('Invalid invite code');
+    if (current.used) throw new Error('Invite code already used');
+    if (current.reservedUntil && Number(current.reservedUntil) > Date.now()) throw new Error('Invite code is currently reserved by another voter');
+    await Promise.all(nodes.map((node) => this.putPromise(node, { code, used: false, reservedBy: reservationId, reservedUntil })));
+    const confirmed = await this.onceNode<any>(nodes[0], 1500);
+    if (confirmed?.used || confirmed?.reservedBy !== reservationId) throw new Error('Invite code was claimed by another voter');
     return reservationId;
   }
 
   static async finalizeInviteCode(pollId: string, rawCode: string, reservationId: string): Promise<void> {
-    const code = rawCode.trim().toUpperCase();
+    const code = normalizeInviteCode(rawCode);
     if (!code || !reservationId) return;
-
-    const poll = await this.loadPoll(pollId);
+    const poll = await this.loadPollWithApiFallback(pollId);
     if (!poll) return;
 
-    const codeKey = encodeURIComponent(code);
-    const byCodeNode = this.getPollPath(pollId).get('inviteCodesByCode').get(codeKey);
-    const communityByCodeNode = poll.communityId
-      ? this.getCommunityPollPath(poll.communityId, pollId).get('inviteCodesByCode').get(codeKey)
-      : null;
-
-    const currentState = await this.onceNode<any>(byCodeNode, 1500);
-    if (!currentState) return;
-    if (currentState.used) return;
-    if (currentState.reservedBy !== reservationId) {
-      throw new Error('Invite code reservation no longer belongs to this vote');
+    if (await this.loadInviteKeys(poll)) {
+      const claim = await this.loadInviteClaim(poll, inviteKeyPair(pollId, code).publicKey);
+      if (claim?.state === 'used') return;
+      if (claim && claim.reservationId !== reservationId) throw new Error('Invite code reservation no longer belongs to this vote');
+      await this.writeInviteClaim(poll, code, { state: 'used', reservationId });
+      void this.applyInvitedVoters(poll);
+      return;
     }
 
-    const inviteCodes = await this.getInviteCodes(pollId);
-    const matchingIndex = inviteCodes.findIndex((entry) => entry.code.trim().toUpperCase() === code);
-    if (matchingIndex === -1) return;
-
-    const listEntry = { code, used: true, reservedUntil: null };
-    const updates: Promise<void>[] = [
-      this.putPromise(byCodeNode, { code, used: true, usedAt: Date.now(), reservedBy: null, reservedUntil: null }),
-      this.putPromise(this.getPollPath(pollId).get('inviteCodes').get(String(matchingIndex)), listEntry),
-    ];
-
-    if (communityByCodeNode && poll.communityId) {
-      updates.push(this.putPromise(communityByCodeNode, { code, used: true, usedAt: Date.now(), reservedBy: null, reservedUntil: null }));
-      updates.push(
-        this.putPromise(
-          this.getCommunityPollPath(poll.communityId, pollId).get('inviteCodes').get(String(matchingIndex)),
-          listEntry,
-        ),
-      );
-    }
-
-    await Promise.all(updates);
+    const nodes = this.legacyCodeNodes(poll, code);
+    const current = await this.onceNode<any>(nodes[0], 1500);
+    if (!current || current.used) return;
+    if (current.reservedBy !== reservationId) throw new Error('Invite code reservation no longer belongs to this vote');
+    await Promise.all(nodes.map((node) => this.putPromise(node, { code, used: true, usedAt: Date.now(), reservedBy: null, reservedUntil: null })));
   }
 
   private static loadPendingInviteFinalizations(): PendingInviteFinalization[] {
@@ -1948,43 +1921,23 @@ export class PollService {
   }
 
   static async releaseInviteCode(pollId: string, rawCode: string, reservationId?: string): Promise<void> {
-    const code = rawCode.trim().toUpperCase();
+    const code = normalizeInviteCode(rawCode);
     if (!code) return;
-
-    const poll = await this.loadPoll(pollId);
+    const poll = await this.loadPollWithApiFallback(pollId);
     if (!poll) return;
 
-    const codeKey = encodeURIComponent(code);
-    const byCodeNode = this.getPollPath(pollId).get('inviteCodesByCode').get(codeKey);
-    const communityByCodeNode = poll.communityId
-      ? this.getCommunityPollPath(poll.communityId, pollId).get('inviteCodesByCode').get(codeKey)
-      : null;
-
-    const currentState = await this.onceNode<any>(byCodeNode, 1500);
-    if (!currentState || currentState.used) return;
-    if (reservationId && currentState.reservedBy && currentState.reservedBy !== reservationId) return;
-
-    const inviteCodes = await this.getInviteCodes(pollId);
-    const matchingIndex = inviteCodes.findIndex((entry) => entry.code.trim().toUpperCase() === code);
-    if (matchingIndex === -1) return;
-
-    const listEntry = { code, used: false, reservedUntil: null };
-    const updates: Promise<void>[] = [
-      this.putPromise(byCodeNode, { code, used: false, reservedBy: null, reservedUntil: null }),
-      this.putPromise(this.getPollPath(pollId).get('inviteCodes').get(String(matchingIndex)), listEntry),
-    ];
-
-    if (communityByCodeNode && poll.communityId) {
-      updates.push(this.putPromise(communityByCodeNode, { code, used: false, reservedBy: null, reservedUntil: null }));
-      updates.push(
-        this.putPromise(
-          this.getCommunityPollPath(poll.communityId, pollId).get('inviteCodes').get(String(matchingIndex)),
-          listEntry,
-        ),
-      );
+    if (await this.loadInviteKeys(poll)) {
+      const claim = await this.loadInviteClaim(poll, inviteKeyPair(pollId, code).publicKey);
+      if (claim?.state !== 'reserved' || (reservationId && claim.reservationId !== reservationId)) return;
+      await this.writeInviteClaim(poll, code, { state: 'free', reservationId: claim.reservationId });
+      return;
     }
 
-    await Promise.all(updates);
+    const nodes = this.legacyCodeNodes(poll, code);
+    const current = await this.onceNode<any>(nodes[0], 1500);
+    if (!current || current.used) return;
+    if (reservationId && current.reservedBy && current.reservedBy !== reservationId) return;
+    await Promise.all(nodes.map((node) => this.putPromise(node, { code, used: false, reservedBy: null, reservedUntil: null })));
   }
 
   static async deletePoll(pollId: string, communityId: string): Promise<void> {
@@ -1995,7 +1948,8 @@ export class PollService {
 
   /**
    * Invite codes are bearer secrets, so they come from the CSPRNG, not
-   * Math.random(). Rejection sampling keeps all 36 characters equally likely
+   * Math.random(). They are long because the keys made from them are public, so
+   * guesses can be checked offline. Rejection sampling keeps all 36 characters equally likely
    * (256 isn't a multiple of 36).
    */
   private static generateInviteCodes(count: number): string[] {
@@ -2004,10 +1958,10 @@ export class PollService {
     const codes = new Set<string>();
     while (codes.size < count) {
       let code = '';
-      while (code.length < 8) {
+      while (code.length < INVITE_CODE_LENGTH) {
         const bytes = crypto.getRandomValues(new Uint8Array(16));
         for (const b of bytes) {
-          if (b < limit && code.length < 8) code += chars[b % chars.length];
+          if (b < limit && code.length < INVITE_CODE_LENGTH) code += chars[b % chars.length];
         }
       }
       codes.add(code);

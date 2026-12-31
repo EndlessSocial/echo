@@ -154,15 +154,21 @@ describe('ResilienceService escalation ladder', () => {
 });
 
 describe('ResilienceService signaling-substrate widening', () => {
-  it('adds new discovery-learned Gun relays to the live pool (keeps mesh signaling alive)', async () => {
+  it('dials discovery-learned Gun relays only once cut off past the grace period', async () => {
     gun.getDetailedPeerStats.mockReturnValue([{ url: 'https://a/gun', connected: true }]);
     discovery.getEntries.mockReturnValue([
       { gun: 'https://a/gun' }, // already connected → skipped
       { gun: 'https://b/gun' },
       { gun: 'https://c/gun' },
     ]);
-    setConnected(true, 1); // healthy: widening still runs proactively
+    // Anyone can announce a relay, so a working connection must never lead to dialing one.
+    setConnected(true, 1);
+    await (ResilienceService as any).evaluate();
+    setConnected(false, 0);
+    await (ResilienceService as any).evaluate();
+    expect(gun.addPeerDynamic).not.toHaveBeenCalled();
 
+    (ResilienceService as any).blackoutSince = Date.now() - 40_000;
     await (ResilienceService as any).evaluate();
 
     expect(gun.addPeerDynamic).toHaveBeenCalledWith('https://b/gun');

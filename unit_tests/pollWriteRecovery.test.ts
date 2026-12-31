@@ -80,35 +80,34 @@ it('repair puts both copies again: on reconnect, and after a pause', async () =>
   }
 });
 
-it('a private poll on a silent relay skips read-back retries, and its repair never revives a used code', async () => {
+it('a private poll on a silent relay does not wait for its invites, and its repair never revives a used code', async () => {
   vi.spyOn(service, 'verifyRelayPersistence').mockResolvedValue(null);
   const once = vi.spyOn(service, 'onceNode').mockResolvedValue(null);
   let repairOnReconnect: (() => Promise<void>) | null = null;
   vi.spyOn(service, 'scheduleCreateRepair').mockImplementation((_r: unknown, _o: unknown, fn: any) => { repairOnReconnect = fn; });
-  const puts: Array<[string, unknown]> = [];
-  const { GunService } = await import('../src/services/gunService');
-  const realGetGun = (GunService as any).getGun;
-  (GunService as any).getGun = () => {
-    const node = (path = ''): any => ({ path, get: (k: string) => node(path + '/' + k), put: (v: unknown) => { puts.push([path, v]); } });
-    return node();
-  };
-  try {
-    const result = await PollService.createPoll({ ...data, isPrivate: true, inviteCodeCount: 3 } as any, 'poll-fixture');
-    expect((result as any).inviteCodes).toHaveLength(3);
-    // No chained read-backs while creating: they can't answer on a silent relay.
-    expect(once).not.toHaveBeenCalled();
-    const byCode = puts.filter(([p]) => p.includes('/inviteCodesByCode/'));
-    expect(byCode).toHaveLength(6); // 3 codes x (root + community)
+  const puts: Array<[string, any]> = [];
+  let silent = true;
+  service.putPromise.mockImplementation((node: any, value: unknown, opts: any) => {
+    puts.push([node.path, value]);
+    if (opts?.label === 'poll root write' || opts?.label === 'community poll write') opts.onTimeout();
+    // Nothing ever answers an invite write while the relay is silent.
+    return opts?.label === 'invite manifest write' && silent ? new Promise(() => {}) : Promise.resolve();
+  });
 
-    // Reconnect: the relay already has one code marked used; leave it alone.
-    puts.length = 0;
-    const usedCode = (result as any).inviteCodes[0].trim().toUpperCase();
-    once.mockImplementation(async (n: any) => (n.path.endsWith('/inviteCodesByCode/' + usedCode) ? { used: true } : null));
-    await repairOnReconnect!();
-    const repaired = puts.filter(([p]) => p.includes('/inviteCodesByCode/'));
-    expect(repaired).toHaveLength(4);
-    expect(repaired.some(([p]) => p.endsWith('/' + usedCode))).toBe(false);
-  } finally {
-    (GunService as any).getGun = realGetGun;
-  }
+  const result = await PollService.createPoll({ ...data, isPrivate: true, inviteCodeCount: 3 } as any, 'poll-fixture');
+  const codes = (result as any).inviteCodes as string[];
+  expect(codes).toHaveLength(3);
+  // No chained read-backs while creating: they can't answer on a silent relay.
+  expect(once).not.toHaveBeenCalled();
+
+  // Reconnect: only the list of invite keys goes out again, so a used code stays used.
+  silent = false;
+  puts.length = 0;
+  await repairOnReconnect!();
+  expect(puts.map(([path]) => path).sort()).toEqual([
+    '/communities/c-fixture/polls/poll-fixture/inviteManifest',
+    '/polls/poll-fixture/inviteManifest',
+  ]);
+  // The codes themselves never leave the device.
+  for (const code of codes) expect(JSON.stringify(puts)).not.toContain(code);
 });

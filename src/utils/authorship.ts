@@ -9,9 +9,12 @@
  *    re-signing forged content with your own key while keeping the author's
  *    id and name is caught too).
  *
- * Unsigned records are NOT flagged: legacy records predate signing, and the
- * relay's REST API strips signature fields, so "unsigned" can't be told apart
- * from "stripped" yet. Closing that needs the API to return signatures.
+ *  - it names a signing key but its signature is gone: writers always set both.
+ *
+ * Records with neither key nor signature are NOT flagged: legacy records predate
+ * signing, and older relays strip both fields from their REST API, so "unsigned"
+ * can't be told apart from "stripped" here. Up-to-date relays refuse such rewrites
+ * (see shared-validation/authorship.js).
  * Encrypted records are checked after decryption (their envelope has no author).
  * Measured on production (Dec 2026): 24/24 signed posts and 2/2 signed polls
  * verify and are key-bound, so this hides nothing legitimate today.
@@ -41,15 +44,19 @@ function memo(key: string, compute: () => boolean): boolean {
 
 type Signed = { id?: string; authorId?: string; authorPubkey?: string; contentSignature?: string; canonVersion?: unknown; createdAt?: number };
 
+function signatureStripped(r: (Signed & { isEncrypted?: boolean }) | null | undefined): boolean {
+  return !!r?.authorPubkey && !r.contentSignature && !r.isEncrypted;
+}
+
 export function isForgedPost(post: Signed & { title?: string; content?: string; communityId?: string } | null | undefined): boolean {
-  if (!post?.contentSignature) return false;
+  if (!post?.contentSignature) return signatureStripped(post);
   if (keyNotAuthors(post)) return true;
   return memo(`post\u0000${post.id}\u0000${post.contentSignature}\u0000${post.authorPubkey}\u0000${post.authorId}\u0000${post.communityId}\u0000${post.createdAt}\u0000${post.canonVersion}\u0000${post.title}\u0000${post.content}`,
     () => PostService.verifyPostSignature(post as any) === 'unverified');
 }
 
 export function isForgedPoll(poll: Signed & { question?: string; communityId?: string; isEncrypted?: boolean; voteTrustPolicy?: unknown; bindingSignature?: string } | null | undefined): boolean {
-  if (!poll?.contentSignature || poll.isEncrypted) return false;
+  if (!poll?.contentSignature || poll.isEncrypted) return signatureStripped(poll);
   if (keyNotAuthors(poll)) return true;
   // With a v2 binding signature the options and rules are signed too, so the key covers them.
   const bound = poll.bindingSignature ? `\u0000${poll.bindingSignature}\u0000${pollBindingPayload(poll as any)}` : '';
@@ -58,7 +65,7 @@ export function isForgedPoll(poll: Signed & { question?: string; communityId?: s
 }
 
 export function isForgedComment(comment: Signed & { content?: string; postId?: string } | null | undefined): boolean {
-  if (!comment?.contentSignature) return false;
+  if (!comment?.contentSignature) return signatureStripped(comment);
   if (keyNotAuthors(comment)) return true;
   return memo(`comment\u0000${comment.id}\u0000${comment.contentSignature}\u0000${comment.authorPubkey}\u0000${JSON.stringify(comment)}`,
     () => verifyCommentSignature(comment as any) === 'unverified');

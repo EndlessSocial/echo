@@ -21,9 +21,11 @@ function frame(soul, node, msgId = 'm1') {
   return JSON.stringify({ '#': msgId, put: { [soul]: { _: { '#': soul, '>': {} }, ...node } } });
 }
 
+// `existing`: souls the relay already holds, as records or just as names of unsigned legacy content.
 function firewall(existing = new Set(), extra = {}) {
+  const records = existing instanceof Map ? existing : new Map([...existing].map(s => [s, { content: 'edited', createdAt: 1 }]));
   return createContentFirewall({
-    soulExists: async (soul) => existing.has(soul),
+    loadRecord: async (soul) => records.get(soul) ?? null,
     now: () => NOW,
     log: () => {},
     ...extra,
@@ -92,7 +94,7 @@ describe('content firewall', () => {
     expect((await firewall().filterFrame(raw, 'ip')).rejected).toHaveLength(1);
   });
 
-  it('allows unstamped writes to content the relay already holds', async () => {
+  it('allows unstamped re-syncs of content the relay already holds', async () => {
     const soul = 'v5/comments/comment_1_old';
     const raw = frame(soul, { content: 'edited', createdAt: 1 });
     const out = await firewall(new Set([soul])).filterFrame(raw, 'ip');

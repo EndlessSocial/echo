@@ -32,3 +32,31 @@ declare module '*shared-validation/contentPow.js' {
     maxAttempts?: number,
   ): number;
 }
+
+declare module '*shared-validation/commentEdit.js' {
+  /** The exact string an author signs when editing or deleting a comment. */
+  export function commentEditPayload(c: {
+    id: string; editedAt?: number; content?: string; deleted?: boolean; isEncrypted?: boolean;
+    encryptedContent?: string; authTag?: string; contentSignature?: string;
+  }): string;
+}
+
+declare module '*shared-validation/pollInvites.js' {
+  export interface SignedRecord { json: string; sig: string }
+  export interface InviteClaim {
+    pollId: string; key: string; voter: string; state: 'reserved' | 'used' | 'free';
+    reservedUntil: number; reservationId: string; at: number;
+  }
+  export const INVITE_CODE_LENGTH: number;
+  export const MAX_INVITE_KEYS: number;
+  export function normalizeInviteCode(raw: unknown): string;
+  export function inviteKeyPair(pollId: string, code: string): { privateKey: string; publicKey: string };
+  export function buildInviteManifest(pollId: string, codes: string[], authorPrivateKey: string): SignedRecord;
+  export function readInviteManifest(record: unknown, pollId: string, authorPubkey: string | undefined): string[] | null;
+  export function buildInviteClaim(input: {
+    pollId: string; code: string; voter: string; state: InviteClaim['state'];
+    reservedUntil?: number; reservationId?: string; at?: number;
+  }): { key: string; record: SignedRecord };
+  export function readInviteClaim(record: unknown, pollId: string, key: string): InviteClaim | null;
+  export function inviteClaimReplaces(next: InviteClaim | null, previous: InviteClaim | null): boolean;
+}

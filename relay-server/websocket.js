@@ -11,11 +11,23 @@ import {
 import { db } from './db.js';
 import { getSecureSession, resolveWsIdentityTier } from './auth.js';
 import { liveCachedMessages, cacheMessage } from './persistence.js';
-import { indexContent, writeCategrisationResult } from './search.js';
+import { indexContent, recordForIndexing, writeCategrisationResult } from './search.js';
 import { getChatRoomId, storeChatMessage, markMessagesAsRead, markMessagesDelivered, getPendingMessagesForUser } from './chat.js';
 import { queueForCategorisation, markAlreadyCategorised } from './auto-categorise.js';
 import { NAMESPACE } from '../shared-validation/namespace.js';
 import { newRegisterNonce, verifyRegisterProof, isFirstPartyRequest } from './request-auth.js';
+
+// Index a post or poll announced over the socket, from the stored record rather than the frame.
+async function indexAnnounced(type, claimed) {
+  try {
+    const record = await recordForIndexing(type, claimed);
+    if (!record) return;
+    await indexContent(type, record.id, record);
+    if (record.category) { markAlreadyCategorised(record.id); return; }
+    queueForCategorisation(record.id, type, record, (r) => writeCategrisationResult(record.id, r));
+  } catch (err) { console.warn('[index] announced content skipped:', err.message); }
+}
+
 
 // Spam-filter mode is server policy. It used to come from a client upgrade header, so any
 // client could opt its own traffic out of enforcement.
@@ -502,13 +514,7 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
           }
           broadcastToOthers(peerId, data);
           cacheMessage(data);
-          if (data.type === 'new-poll' && data.poll) {
-            await indexContent('poll', data.poll.id, data.poll);
-            setImmediate(() => {
-              if (data.poll.category) { markAlreadyCategorised(data.poll.id); return; }
-              queueForCategorisation(data.poll.id, 'poll', data.poll, (r) => writeCategrisationResult(data.poll.id, r));
-            });
-          }
+          if (data.type === 'new-poll' && data.poll) void indexAnnounced('poll', data.poll);
           if (data.type === 'new-block' && data.actionType === 'vote') {
             // ── Trust tier enforcement ──────────────────────────────────────
             if (db) {
@@ -554,13 +560,7 @@ if (ws.readyState === 1) ws.send(JSON.stringify({ type: 'error', code: 'AUTH_REQ
           }
           broadcastToOthers(peerId, data);
           cacheMessage(data);
-          if (data.post) {
-            await indexContent('post', data.post.id, data.post);
-            setImmediate(() => {
-              if (data.post.category) { markAlreadyCategorised(data.post.id); return; }
-              queueForCategorisation(data.post.id, 'post', data.post, (r) => writeCategrisationResult(data.post.id, r));
-            });
-          }
+          if (data.post) void indexAnnounced('post', data.post);
           break;
 
         case 'chatroom-message':

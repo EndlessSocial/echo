@@ -176,39 +176,6 @@
           </div>
         </Teleport>
 
-        <!-- P2P transfer progress -->
-          <div v-if="p2pTransfer" class="p2p-progress-card">
-            <div class="p2p-progress-header">
-              <!-- File thumbnail preview -->
-              <div class="p2p-thumb">
-                <img v-if="p2pTransfer.previewUrl" :src="p2pTransfer.previewUrl" class="p2p-thumb-img" />
-                <span v-else class="p2p-direction-icon">
-                  <svg v-if="p2pTransfer.direction === 'sending'" viewBox="0 0 24 24" fill="none">
-                    <path d="M22 2L11 13M22 2l-7 20-4-9-9-4 20-7z" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                  <svg v-else viewBox="0 0 24 24" fill="none">
-                    <path d="M21 15v4a2 2 0 01-2 2H5a2 2 0 01-2-2v-4M7 10l5 5 5-5M12 15V3" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
-                  </svg>
-                </span>
-              </div>
-              <div class="p2p-file-info">
-                <span class="p2p-file-name">{{ p2pTransfer.name }}</span>
-                <span class="p2p-file-status">
-                  {{ p2pTransfer.direction === 'sending' ? $ui("Sending") : $ui("Receiving") }} · {{ p2pTransfer.progress < 5 && p2pTransfer.direction === 'sending' ? $ui("Connecting…") : p2pTransfer.progress + '%' }}
-                </span>
-                <!-- Transport tier badge (ticket-04: tier ordering) -->
-                <span v-if="p2pTransfer.tier" class="p2p-tier-badge" :class="`p2p-tier-badge--${p2pTransfer.tier}`">
-                  {{ p2pTransfer.tier === 'lan' ? $ui("⚡ LAN") : p2pTransfer.tier === 'direct' ? $ui("🔒 Direct") : $ui("☁ Relay") }}
-                </span>
-              </div>
-              <span class="p2p-pct">{{ p2pTransfer.progress }}%</span>
-            </div>
-            <div class="p2p-track">
-              <div class="p2p-fill" :style="{ width: Math.max(p2pTransfer.progress, 3) + '%' }">
-                <div class="p2p-shimmer"></div>
-              </div>
-            </div>
-          </div>
         </div>
 
         <!-- Banners -->
@@ -216,15 +183,6 @@
         <div v-else-if="recipientKeyMissing" class="chat-warning-banner">
           {{ recipientName }} {{ $ui("hasn't opened the app yet — messages are saved and delivered once they appear.") }} </div>
         <div v-else-if="!connected && chatReady" class="chat-warning-banner"> {{ $ui("Offline — messages are queued and sent when connectivity returns.") }} </div>
-
-        <!-- P2P info banner: shown when hovering attach or actively transferring -->
-        <div class="p2p-info-banner" :class="{ 'p2p-info-banner--active': showP2PInfo || !!p2pTransfer }">
-          <svg viewBox="0 0 24 24" fill="none" class="p2p-info-icon">
-            <circle cx="12" cy="12" r="9" stroke="currentColor" stroke-width="1.6"/>
-            <path d="M12 8h.01M12 11v5" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"/>
-          </svg>
-          <span> {{ $ui("Image & video transfers are") }} <strong>{{ $ui("direct peer-to-peer") }}</strong> {{ $ui("— server-free when possible. On the same network a") }} <strong>{{ $ui("LAN path") }}</strong> {{ $ui("is used; otherwise a relay-free STUN connection is attempted before falling back to a relay.") }} <strong>{{ $ui("Both users must be online") }}</strong> {{ $ui("at the same time. Unlike text messages, files cannot be queued for offline delivery.") }} </span>
-        </div>
 
         <!-- Typing indicator above input (presence is shown in header only) -->
         <div class="bottom-status-bar" :class="{ 'bottom-status-bar--visible': isTypingState }">
@@ -254,9 +212,7 @@
           </div>
 
           <!-- Attach button — right of input -->
-          <button class="attach-btn" @click="openFilePickerWithPresence()" :disabled="!chatReady" :title="$ui('Send image or video')"
-            @mouseenter="showP2PInfo = true" @mouseleave="showP2PInfo = false"
-            @focus="showP2PInfo = true"   @blur="showP2PInfo = false">
+          <button class="attach-btn" @click="openFilePickerWithPresence()" :disabled="!chatReady" :title="$ui('Send image or video')">
             <svg viewBox="0 0 24 24" fill="none">
               <path d="M21.44 11.05l-9.19 9.19a6 6 0 01-8.49-8.49l9.19-9.19a4 4 0 015.66 5.66L9.41 17.41a2 2 0 01-2.83-2.83l8.49-8.48" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"/>
             </svg>
@@ -444,16 +400,6 @@ const typingTimer         = ref<number | null>(null);
 const fileInput           = ref<HTMLInputElement | null>(null);
 const messagesContainer   = ref<HTMLDivElement | null>(null);
 
-// Transport tier: 'lan' = direct LAN reachability (no relay, no STUN),
-// 'direct' = STUN/ICE peer-to-peer (relay-free), 'relay' = server-assisted.
-// Populated by offererConnect/answererConnect once ICE settles.
-type TransportTier = 'lan' | 'direct' | 'relay' | null;
-const transportTier = ref<TransportTier>(null);
-
-interface P2PTransfer { name: string; progress: number; direction: 'sending' | 'receiving'; previewUrl?: string; tier?: TransportTier }
-const p2pTransfer  = ref<P2PTransfer | null>(null);
-const showP2PInfo  = ref(false);
-
 let chatService: ChatService | null = null;
 
 // ── Safety number ─────────────────────────────────────────────────────────────
@@ -481,472 +427,12 @@ watch(showSafetyNumber, async (open) => {
 });
 let initGeneration = 0;
 
-// ── P2P debug logger ───────────────────────────────────────────────────────────
-let lastP2PLog = '';
-let lastP2PLogCount = 0;
-function p2pLog(step: string, data?: any) {
-  const ts = new Date().toISOString().slice(11, 23);
-  const key = step + (data ? JSON.stringify(data) : '');
-  if (key === lastP2PLog) {
-    lastP2PLogCount++;
-    if (lastP2PLogCount > 3) return; // suppress after 3 repeats
-  } else {
-    lastP2PLog = key; lastP2PLogCount = 0;
-  }
-  data !== undefined
-    ? console.log(`[P2P ${ts}] ${step}`, data)
-    : console.log(`[P2P ${ts}] ${step}`);
-}
-function p2pErr(step: string, err?: any) {
-  console.error(`[P2P ERR] ${step}`, err ?? '');
-}
-
 // ── Presence ────────────────────────────────────────────────────────────────────
 // Presence is fully owned by ChatService. This ref is updated via
 // service.onPeerPresence → bindChatCallbacks → recipientOnline.value = online.
 const recipientOnline = ref(false);
 
-// ── WebRTC P2P ─────────────────────────────────────────────────────────────────
-let peerConn:    RTCPeerConnection | null = null;
-let dataChannel: RTCDataChannel   | null = null;
 let myUserId = '';
-let p2pSession = '';
-
-const ICE_SERVERS = [
-  { urls: 'stun:stun.l.google.com:19302' },
-  { urls: 'stun:stun1.l.google.com:19302' },
-];
-
-
-
-// ── Relay WS P2P signaling ────────────────────────────────────────────────────
-const _rtcWaiters = new Map<string, (payload: any) => void>();
-let _rtcListenerAttached = false;
-
-function ensureRtcListener() {
-  if (_rtcListenerAttached) return;
-  _rtcListenerAttached = true;
-  // Primary: chatService.onRtcSignal fires for relay WS frames
-  if (chatService) {
-    chatService.onRtcSignal = (d: { from: string; payload: any }) => {
-      if (!d?.payload) return;
-      const key  = `${d.from}:${d.payload.kind}:${d.payload.sess || ''}`;
-      const wild = `${d.from}:${d.payload.kind}:*`;
-      const cb   = _rtcWaiters.get(key) || _rtcWaiters.get(wild);
-      if (cb) cb(d.payload);
-    };
-  }
-  // Fallback: Gun peer wire
-  const attachToWire = () => {
-    try {
-      const peers = (GunService.getGun() as any)?._.opt?.peers || {};
-      for (const k of Object.keys(peers)) {
-        const wire = peers[k]?.wire as WebSocket | undefined;
-        if (!wire || (wire as any).__rtcPatched) continue;
-        (wire as any).__rtcPatched = true;
-        wire.addEventListener('message', (e: MessageEvent) => {
-          try {
-            const d = JSON.parse(e.data);
-            if (d?.type !== 'rtc-signal' || !d.payload) return;
-            const key  = `${d.from}:${d.payload.kind}:${d.payload.sess || ''}`;
-            const wild = `${d.from}:${d.payload.kind}:*`;
-            const cb   = _rtcWaiters.get(key) || _rtcWaiters.get(wild);
-            if (cb) cb(d.payload);
-          } catch {}
-        });
-      }
-    } catch {}
-  };
-  attachToWire();
-  GunService.onReconnect(() => {
-    _rtcListenerAttached = false;
-    setTimeout(() => {
-      _rtcListenerAttached = true;
-      // Re-assign chatService handler in case service was reconnected
-      if (chatService) {
-        chatService.onRtcSignal = (d: { from: string; payload: any }) => {
-          if (!d?.payload) return;
-          const key  = `${d.from}:${d.payload.kind}:${d.payload.sess || ''}`;
-          const wild = `${d.from}:${d.payload.kind}:*`;
-          const cb   = _rtcWaiters.get(key) || _rtcWaiters.get(wild);
-          if (cb) cb(d.payload);
-        };
-      }
-      attachToWire();
-    }, 500);
-  });
-}
-
-function sendRtcSignal(toUserId: string, payload: Record<string, any>) {
-  // Primary: chat relay WS via chatService (routed by userId, always authed)
-  if (chatService) { chatService.sendRtcSignal(toUserId, payload); }
-  // Also try Gun peer wire as fallback in case relay rtc-signal not deployed
-  try {
-    const peers = (GunService.getGun() as any)?._.opt?.peers || {};
-    for (const k of Object.keys(peers)) {
-      const wire = peers[k]?.wire as WebSocket | undefined;
-      if (wire?.readyState === WebSocket.OPEN) {
-        wire.send(JSON.stringify({ type: 'rtc-signal', to: toUserId, payload }));
-        return;
-      }
-    }
-  } catch {}
-}
-
-function waitForRtcSignal(fromUserId: string, kind: string, sess: string, timeoutMs: number): Promise<any> {
-  return new Promise((resolve, reject) => {
-    const key   = `${fromUserId}:${kind}:${sess}`;
-    let gunChain: any = null;
-    const timer = setTimeout(() => {
-      _rtcWaiters.delete(key);
-      try { gunChain?.off?.(); } catch {}
-      reject(new Error(`rtc-signal timeout: ${kind}`));
-    }, timeoutMs);
-    _rtcWaiters.set(key, (payload) => { clearTimeout(timer); _rtcWaiters.delete(key); resolve(payload); });
-    const roomKey  = [myUserId, fromUserId].sort().join(':');
-    gunChain = GunService.getGun().get('chat-p2p').get(roomKey).map().on((raw: any) => {
-      if (!raw) return;
-      try {
-        const d = typeof raw === 'string' ? JSON.parse(raw) : raw;
-        if (d?.kind === kind && (d?.sess === sess || !sess) && d?.from !== myUserId) {
-          clearTimeout(timer); _rtcWaiters.delete(key);
-          try { gunChain?.off?.(); } catch {}
-          resolve(d);
-        }
-      } catch {}
-    });
-  });
-}
-
-let _iceQueue: any[] = [];
-let _iceHandler: ((c: any) => void) | null = null;
-// Gun subscriptions this view opens; each must be closed, or every call
-// attempt and every visit to the chat stacks another live listener.
-let _iceChain: any = null;
-let _wantChain: any = null;
-function offChain(chain: any) { try { chain?.off?.(); } catch { /* already gone */ } }
-
-function startIceQueue(fromUserId: string, sess: string) {
-  _iceQueue = []; _iceHandler = null;
-  const wildKey = `${fromUserId}:ice:*`;
-  const handler = (payload: any) => {
-    if (payload.sess !== sess) return;
-    if (_iceHandler) _iceHandler(payload.ice); else _iceQueue.push(payload.ice);
-    _rtcWaiters.set(wildKey, handler);
-  };
-  _rtcWaiters.set(wildKey, handler);
-  const roomKey = [myUserId, fromUserId].sort().join(':');
-  offChain(_iceChain);
-  _iceChain = GunService.getGun().get('chat-p2p').get(roomKey).map().on((raw: any, key: string) => {
-    if (!raw || !key?.includes('ice')) return;
-    try {
-      const d = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      if (d?.ice && d?.sess === sess && d?.from !== myUserId) {
-        if (_iceHandler) _iceHandler(d.ice); else _iceQueue.push(d.ice);
-      }
-    } catch {}
-  });
-}
-
-function stopIceQueue(fromUserId: string) {
-  _rtcWaiters.delete(`${fromUserId}:ice:*`);
-  _iceQueue = []; _iceHandler = null;
-  offChain(_iceChain); _iceChain = null;
-}
-
-function onNextIce(handler: (candidate: any) => void) {
-  _iceHandler = handler;
-  for (const c of _iceQueue.splice(0)) handler(c);
-}
-
-
-function stopSignalKeepAlive() {}
-
-// Sender sets this true in offererConnect(), receiver sets false in answererConnect().
-// Must NOT be derived from userId comparison — that made only the alphabetically-
-// lower user capable of initiating, deadlocking the other user's send attempts.
-let iAmOfferer = false;
-
-function closePeer() {
-  dataChannel?.close(); peerConn?.close();
-  dataChannel = null;   peerConn    = null;
-  transportTier.value = null;
-}
-
-
-
-async function setupPeerConnection(): Promise<void> {
-  closePeer();
-  p2pLog('setupPeerConnection: creating RTCPeerConnection', { isOfferer: iAmOfferer, session: p2pSession });
-  peerConn = new RTCPeerConnection({ iceServers: ICE_SERVERS });
-
-  // Buffer remote ICE candidates that arrive before setRemoteDescription
-  const pendingIce: RTCIceCandidateInit[] = [];
-
-
-  peerConn.onicecandidate = ({ candidate }) => {
-    if (!candidate) { p2pLog('ICE: gathering complete'); return; }
-    p2pLog('ICE: local candidate', { type: candidate.type, protocol: candidate.protocol });
-    sendRtcSignal(recipientId.value, { kind: 'ice', sess: p2pSession, from: myUserId, ice: candidate.toJSON() });
-  };
-
-  peerConn.onicegatheringstatechange  = () => { p2pLog('ICE gathering state:', peerConn?.iceGatheringState); };
-  peerConn.oniceconnectionstatechange = () => { p2pLog('ICE connection state:', peerConn?.iceConnectionState); };
-  peerConn.onsignalingstatechange     = () => { p2pLog('Signaling state:', peerConn?.signalingState); };
-  peerConn.onconnectionstatechange    = () => { p2pLog('Connection state:', peerConn?.connectionState); };
-
-  async function flushPendingIce() {
-    if (!peerConn?.remoteDescription || pendingIce.length === 0) return;
-    p2pLog(`ICE: flushing ${pendingIce.length} buffered candidates`);
-    for (const ice of pendingIce.splice(0)) {
-      await peerConn.addIceCandidate(new RTCIceCandidate(ice)).catch(e => p2pErr('addIceCandidate (flush)', e));
-    }
-  }
-
-  const origSetRemote = peerConn.setRemoteDescription.bind(peerConn);
-  peerConn.setRemoteDescription = async (desc: RTCSessionDescriptionInit) => {
-    await origSetRemote(desc);
-    await flushPendingIce();
-  };
-
-  // ICE candidates arrive via relay WS queue (fast) + Gun fallback
-  startIceQueue(recipientId.value, p2pSession);
-  onNextIce((ice) => {
-    const apply = (candidate: any) => {
-      if (!peerConn?.remoteDescription) { p2pLog('ICE: buffering candidate'); pendingIce.push(candidate); return; }
-      p2pLog('ICE: applying remote candidate', { type: candidate?.type });
-      void peerConn.addIceCandidate(new RTCIceCandidate(candidate)).catch(e => p2pErr('addIceCandidate', e));
-    };
-    apply(ice);
-    onNextIce(apply);
-  });
-}
-
-async function waitForDataChannel(): Promise<RTCDataChannel> {
-  if (iAmOfferer) {
-    p2pLog('DataChannel: creating as offerer');
-    dataChannel = peerConn!.createDataChannel('media', { ordered: true });
-    dataChannel.onopen  = () => p2pLog('DataChannel: open (offerer)');
-    dataChannel.onclose = () => p2pLog('DataChannel: closed (offerer)');
-    dataChannel.onerror = (e) => p2pErr('DataChannel error (offerer)', e);
-    return dataChannel;
-  }
-  p2pLog('DataChannel: waiting for ondatachannel (answerer)');
-  return new Promise(resolve => {
-    peerConn!.ondatachannel = e => {
-      p2pLog('DataChannel: received (answerer)');
-      dataChannel = e.channel;
-      dataChannel.onopen  = () => p2pLog('DataChannel: open (answerer)');
-      dataChannel.onclose = () => p2pLog('DataChannel: closed (answerer)');
-      dataChannel.onerror = ev => p2pErr('DataChannel error (answerer)', ev);
-      resolve(e.channel);
-    };
-  });
-}
-
-async function negotiate(preRegisteredReadyPromise?: Promise<any>): Promise<void> {
-  const sess = p2pSession;
-  p2pLog('negotiate: start', { role: iAmOfferer ? 'offerer' : 'answerer', sess });
-
-  if (iAmOfferer) {
-    p2pLog('negotiate: waiting for answerer-ready...');
-    await (preRegisteredReadyPromise ?? waitForRtcSignal(recipientId.value, 'ready', sess, 30_000));
-    p2pLog('negotiate: answerer-ready received');
-
-    const offer = await peerConn!.createOffer();
-    await peerConn!.setLocalDescription(offer);
-    p2pLog('negotiate: sending offer via relay WS');
-    sendRtcSignal(recipientId.value, { kind: 'offer', sess, from: myUserId, sdp: peerConn!.localDescription });
-
-    p2pLog('negotiate: waiting for answer…');
-    const answerPayload = await waitForRtcSignal(recipientId.value, 'answer', sess, 30_000);
-    if (peerConn!.signalingState !== 'have-local-offer') { p2pErr('negotiate: unexpected state', peerConn?.signalingState); return; }
-    await peerConn!.setRemoteDescription(new RTCSessionDescription(answerPayload.sdp));
-    p2pLog('negotiate: remote answer applied ✓');
-
-  } else {
-    p2pLog('negotiate: listening for offer, then sending ready');
-    const offerPromise = waitForRtcSignal(recipientId.value, 'offer', sess, 30_000);
-
-    sendRtcSignal(recipientId.value, { kind: 'ready', sess, from: myUserId, ts: Date.now() });
-    p2pLog('negotiate: answerer-ready sent ✓');
-
-    const offerPayload = await offerPromise;
-    if (peerConn!.signalingState !== 'stable') { p2pErr('negotiate: unexpected state', peerConn?.signalingState); return; }
-    p2pLog('negotiate: applying remote offer');
-    await peerConn!.setRemoteDescription(new RTCSessionDescription(offerPayload.sdp));
-    const answer = await peerConn!.createAnswer();
-    await peerConn!.setLocalDescription(answer);
-    sendRtcSignal(recipientId.value, { kind: 'answer', sess, from: myUserId, sdp: peerConn!.localDescription });
-    p2pLog('negotiate: answer sent ✓');
-  }
-
-  p2pLog('negotiate: complete ✓');
-}
-
-async function waitForConnected(): Promise<void> {
-  const s = peerConn!.iceConnectionState;
-  p2pLog('waitForConnected: current state', { state: s });
-  if (s === 'connected' || s === 'completed') { p2pLog('waitForConnected: already connected'); return; }
-  return new Promise((resolve, reject) => {
-    const t = setTimeout(() => {
-      p2pErr('waitForConnected: ICE timeout', { finalState: peerConn?.iceConnectionState });
-      reject(new Error('Could not establish direct connection (ICE timeout)'));
-    }, 15_000);
-    peerConn!.oniceconnectionstatechange = () => {
-      const st = peerConn?.iceConnectionState;
-      p2pLog('waitForConnected: state change', { st });
-      if (st === 'connected' || st === 'completed') { clearTimeout(t); p2pLog('waitForConnected: connected'); resolve(); }
-      if (st === 'failed') { clearTimeout(t); p2pErr('waitForConnected: ICE failed'); reject(new Error('Direct connection failed')); }
-    };
-  });
-}
-
-// ── Transport tier resolution ─────────────────────────────────────────────────
-// Called after ICE connects. Inspects the selected candidate pair to decide
-// whether the path is LAN-local, direct (STUN relay-free), or relay-assisted.
-// This feeds ticket-01 (LAN reachability matrix) and ticket-04 (tier ordering).
-async function resolveTransportTier(): Promise<TransportTier> {
-  if (!peerConn) return null;
-  try {
-    const stats = await peerConn.getStats();
-    let localType: string | undefined;
-    let remoteType: string | undefined;
-    let localAddress: string | undefined;
-    stats.forEach((report: any) => {
-      if (report.type === 'candidate-pair' && report.state === 'succeeded' && report.nominated) {
-        stats.forEach((r: any) => {
-          if (r.id === report.localCandidateId)  { localType = r.candidateType;  localAddress = r.address; }
-          if (r.id === report.remoteCandidateId) { remoteType = r.candidateType; }
-        });
-      }
-    });
-    p2pLog('resolveTransportTier', { localType, remoteType, localAddress });
-    if (localType === 'relay' || remoteType === 'relay') return 'relay';
-    // Heuristic: RFC-1918 local candidate on both sides → LAN path
-    const isPrivate = (addr?: string) => {
-      if (!addr) return false;
-      return /^(10\.|172\.(1[6-9]|2\d|3[01])\.|192\.168\.|fd[0-9a-f]{2}:)/i.test(addr);
-    };
-    if (localType === 'host' && isPrivate(localAddress)) return 'lan';
-    return 'direct';
-  } catch (e) {
-    p2pErr('resolveTransportTier', e);
-    return null;
-  }
-}
-
-let recvMeta:     { name: string; size: number; mime: string } | null = null;
-let recvChunks:   ArrayBuffer[] = [];
-let recvReceived: number = 0;
-
-function setupDataChannelHandlers(dc: RTCDataChannel) {
-  dc.binaryType = 'arraybuffer';
-  dc.onmessage = e => {
-    if (typeof e.data === 'string') {
-      const msg = JSON.parse(e.data);
-      if (msg.type === 'meta') {
-        recvMeta = msg; recvChunks = []; recvReceived = 0;
-        p2pTransfer.value = { name: msg.name, progress: 0, direction: 'receiving' };
-      } else if (msg.type === 'done' && recvMeta) {
-        const blob  = new Blob(recvChunks, { type: recvMeta.mime });
-        const url   = URL.createObjectURL(blob);
-        const mtype = recvMeta.mime.startsWith('video') ? 'video' : 'image';
-        messages.value = [...messages.value, {
-          id: `p2p-recv-${Date.now()}`, from: recipientId.value, to: myUserId,
-          message: `[${mtype}]`, timestamp: Date.now(), read: false, sent: false,
-          mediaUrl: url, mediaType: mtype,
-        } as any];
-        nextTick(() => scrollToBottom());
-        p2pTransfer.value = null; recvMeta = null;
-      }
-    } else {
-      recvChunks.push(e.data as ArrayBuffer);
-      recvReceived += (e.data as ArrayBuffer).byteLength;
-      if (recvMeta) p2pTransfer.value = {
-        name: recvMeta.name,
-        progress: Math.round((recvReceived / recvMeta.size) * 100),
-        direction: 'receiving',
-      };
-    }
-  };
-}
-
-// Offerer: generates session, clears stale signals, drives the negotiation
-
-
-// Answerer: takes the session token from the offerer's want-p2p signal, never generates one
-async function answererConnect(sess: string): Promise<void> {
-  iAmOfferer = false;
-  if (dataChannel?.readyState === 'open') { p2pLog('answererConnect: channel already open'); return; }
-
-  p2pSession = sess;
-  p2pLog('answererConnect: using offerer session', { sess: p2pSession, myUserId, recipientId: recipientId.value });
-
-  ensureRtcListener();
-  startIceQueue(recipientId.value, p2pSession);
-
-  await setupPeerConnection();
-  p2pLog('answererConnect: peer conn ready');
-
-  const [dc] = await Promise.all([waitForDataChannel(), negotiate()]);
-  p2pLog('answererConnect: negotiation done, waiting for ICE');
-
-  await waitForConnected();
-  stopIceQueue(recipientId.value);
-  stopSignalKeepAlive();
-  transportTier.value = await resolveTransportTier();
-  p2pLog('answererConnect: READY', { tier: transportTier.value });
-  setupDataChannelHandlers(dc);
-}
-
-
-
-function listenForIncomingP2P() {
-  p2pLog('listenForIncomingP2P: watching for want-p2p via relay WS + Gun fallback');
-  let answering = false;
-  let lastProcessedKey = '';
-
-  ensureRtcListener();
-
-  const handleWantP2P = async (d: any) => {
-    const signalKey = `${d.sess}-${d.ts}`;
-    if (d.from === myUserId)                { p2pLog('listenForIncomingP2P: ignoring own signal'); return; }
-    if (dataChannel?.readyState === 'open') { p2pLog('listenForIncomingP2P: channel already open'); return; }
-    if (signalKey === lastProcessedKey)     { p2pLog('listenForIncomingP2P: duplicate, skipping'); return; }
-    if (answering)                          { p2pLog('listenForIncomingP2P: already answering'); return; }
-    const age = Date.now() - (d.ts ?? 0);
-    if (age > 60_000) { p2pLog('listenForIncomingP2P: stale signal, ignoring', { ageMs: age }); return; }
-    lastProcessedKey = signalKey;
-    answering = true;
-    p2pLog('listenForIncomingP2P: parsed', { from: d.from, myUserId, sess: d.sess, signalKey });
-    p2pLog('listenForIncomingP2P: starting answererConnect', { sess: d.sess });
-    try {
-      await answererConnect(d.sess || '');
-      p2pLog('listenForIncomingP2P: answererConnect complete');
-    } catch (e) { p2pErr('listenForIncomingP2P', e); }
-    finally { answering = false; }
-  };
-
-  // Layer 1: relay WS (fast)
-  const wantKey = `${recipientId.value}:want-p2p:*`;
-  const wantHandler = async (payload: any) => {
-    await handleWantP2P(payload);
-    _rtcWaiters.set(wantKey, wantHandler);
-  };
-  _rtcWaiters.set(wantKey, wantHandler);
-
-  // Layer 2: Gun fallback
-  const roomKey = [myUserId, recipientId.value].sort().join(':');
-  offChain(_wantChain);
-  _wantChain = GunService.getGun().get('chat-p2p').get(roomKey).get('want-p2p').on(async (raw: any) => {
-    if (!raw) return;
-    try {
-      const d = typeof raw === 'string' ? JSON.parse(raw) : raw;
-      await handleWantP2P(d);
-    } catch (e) { p2pErr('listenForIncomingP2P Gun', e); }
-  });
-}
 
 async function onFileSelected(e: Event) {
   const file = (e.target as HTMLInputElement).files?.[0];
@@ -1081,8 +567,7 @@ async function confirmDeleteAll() {
             for (const m of mine.filter((m: any) => m.outgoing)) {
               try { gun.get('chats').get(roomId).get(m.id).put(null as any); } catch {}
             }
-            try { gun.get('chat-deleted').get(roomId).get(myUserId)
-              .put({ ts: Date.now(), cleared: true }); } catch {}
+            await chatService.markRoomCleared(roomId);
           } catch (err) {
             console.error('[Chat] delete failed:', err);
           }
@@ -1179,10 +664,8 @@ function handleConnectionTransition(status: boolean) {
     reconnectAttempts++;
     if (reconnectAttempts <= MAX_RECONNECT_ATTEMPTS) {
       netState.value = 'reconnecting';
-      p2pLog('recomposition: offline, will wait for service to reconnect', { attempt: reconnectAttempts });
     } else {
       netState.value = 'offline';
-      p2pLog('recomposition: exceeded reconnect attempts, staying offline');
     }
   }
 }
@@ -1278,7 +761,7 @@ async function initializeChat() {
   const targetUserId = recipientId.value;
   if (!targetUserId) return;
   const gen = ++initGeneration;
-  disconnectChat(); resetChatState(); closePeer();
+  disconnectChat(); resetChatState();
 
   // Resolve identity — authenticated users get their real userId (Schnorr publicKey),
   // anonymous users get a stable random ID from localStorage.
@@ -1319,9 +802,6 @@ async function initializeChat() {
     recipientKeyMissing.value = !service.hasRecipientKey(targetUserId);
     forceScrollImmediate();
 
-    // Start listening for incoming P2P file transfers
-    listenForIncomingP2P();
-
     await service.startChat({ userId: targetUserId, name: recipientName.value });
     if (gen !== initGeneration) { service.disconnect(); return; }
     recipientKeyMissing.value = !service.hasRecipientKey(targetUserId);
@@ -1355,9 +835,7 @@ onIonViewWillEnter(() => {
 });
 onUnmounted(() => {
   if (myUserId && recipientId.value) stashHistory(`${myUserId}:${recipientId.value}`, messages.value);
-  initGeneration++; disconnectChat(); closePeer();
-  offChain(_iceChain); _iceChain = null;
-  offChain(_wantChain); _wantChain = null;
+  initGeneration++; disconnectChat();
 });
 
 // ── Helpers ────────────────────────────────────────────────────────────────────
@@ -1786,105 +1264,6 @@ ion-content { --background: transparent; }
   font-weight: 600; cursor: pointer;
 }
 .lightbox-dl svg { width: 14px; height: 14px; }
-
-/* ── P2P progress ───────────────────────────────────────────── */
-/* ── P2P info banner ───────────────────────────────────────── */
-.p2p-info-banner {
-  display: flex; align-items: flex-start; gap: 9px;
-  margin: 0 10px 4px;
-  padding: 9px 12px;
-  border-radius: 12px;
-  background: rgba(230, 230, 230,0.07);
-  border: 1px solid rgba(230, 230, 230,0.16);
-  font-size: 11.5px; line-height: 1.5;
-  color: var(--app-text-muted);
-  /* Hidden by default, slides in on hover/active */
-  max-height: 0; opacity: 0; overflow: hidden; padding-top: 0; padding-bottom: 0;
-  transition: max-height 250ms ease, opacity 200ms ease, padding 200ms ease;
-}
-.p2p-info-banner--active {
-  max-height: 120px; opacity: 1;
-  padding: 9px 12px;
-}
-.p2p-info-icon {
-  width: 15px; height: 15px; flex-shrink: 0; margin-top: 1px;
-  color: #e6e6e6; opacity: 0.8;
-}
-.p2p-info-banner strong { color: var(--app-text); font-weight: 600; }
-
-/* ── P2P progress card ─────────────────────────────────────── */
-.p2p-progress-card {
-  margin: 6px 10px;
-  padding: 12px 14px 10px;
-  border-radius: 14px;
-  background: rgba(230, 230, 230,0.08);
-  border: 1px solid rgba(230, 230, 230,0.2);
-}
-
-.p2p-progress-header {
-  display: flex; align-items: center; gap: 10px; margin-bottom: 10px;
-}
-
-.p2p-direction-icon {
-  width: 32px; height: 32px; border-radius: 8px; flex-shrink: 0;
-  background: rgba(230, 230, 230,0.15); border: 1px solid rgba(230, 230, 230,0.25);
-  display: flex; align-items: center; justify-content: center; color: #e6e6e6;
-}
-.p2p-thumb {
-  width: 40px; height: 40px; border-radius: 8px; flex-shrink: 0; overflow: hidden;
-  background: rgba(230, 230, 230,0.1); border: 1px solid rgba(230, 230, 230,0.2);
-  display: flex; align-items: center; justify-content: center;
-}
-.p2p-thumb-img { width: 100%; height: 100%; object-fit: cover; }
-.p2p-direction-icon svg { width: 16px; height: 16px; }
-
-.p2p-file-info {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px;
-}
-.p2p-file-name {
-  font-size: 13px; font-weight: 600; color: var(--app-text);
-  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-}
-.p2p-file-status { font-size: 11px; color: var(--app-text-subtle); }
-
-/* Transport tier badge (ticket-04) */
-.p2p-tier-badge {
-  display: inline-block; margin-top: 3px;
-  font-size: 10px; font-weight: 700; letter-spacing: 0.04em;
-  padding: 1px 7px; border-radius: 999px;
-}
-.p2p-tier-badge--lan    { background: rgba(52,211,153,0.15); color: #34d399; border: 1px solid rgba(52,211,153,0.3); }
-.p2p-tier-badge--direct { background: rgba(230, 230, 230,0.15); color: #e6e6e6; border: 1px solid rgba(230, 230, 230,0.3); }
-.p2p-tier-badge--relay  { background: rgba(251,191,36,0.12); color: #fbbf24; border: 1px solid rgba(251,191,36,0.25); }
-
-.p2p-pct {
-  font-size: 13px; font-weight: 700; color: #e6e6e6;
-  font-variant-numeric: tabular-nums; flex-shrink: 0;
-}
-
-/* Progress bar track */
-.p2p-track {
-  height: 5px; border-radius: 999px;
-  background: rgba(255,255,255,0.07);
-  overflow: hidden;
-}
-.p2p-fill {
-  height: 100%; border-radius: 999px;
-  background: var(--app-accent);
-  transition: width 180ms ease;
-  position: relative; overflow: hidden;
-}
-/* Shimmer sweep on the fill */
-.p2p-shimmer {
-  position: absolute; inset: 0;
-  background: linear-gradient(90deg, transparent 0%, rgba(255,255,255,0.35) 50%, transparent 100%);
-  background-size: 200% 100%;
-  animation: p2p-sweep 1.4s linear infinite;
-}
-@keyframes p2p-sweep {
-  from { background-position: 200% 0; }
-  to   { background-position: -200% 0; }
-}
 
 /* ── Banners ────────────────────────────────────────────────── */
 .chat-error-banner, .chat-warning-banner {
