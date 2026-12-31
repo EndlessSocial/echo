@@ -131,6 +131,16 @@ describe('rewriting stored content', () => {
     expect(await r.put('v5/polls/poll-1', { options: link('v5/communities/c-1/polls/poll-1/options') })).toBeNull();
   });
 
+  it('leaves out a node with only bad links, not the message around it', async () => {
+    const fw = createContentFirewall({ loadRecord: async (k) => (k === soul ? stored : null), now: () => NOW, log: () => {} });
+    const junk = `${soul}/_`;
+    const out = await fw.filterFrame(JSON.stringify({ '#': 'm', put: { [junk]: { '>': { '#': 'v5/x' } }, [soul]: { upvotes: 2 } } }), 'ip');
+    expect(out.rejected).toEqual([]);
+    expect(JSON.parse(out.raw).put).toEqual({ [soul]: { upvotes: 2 } });
+    const bad = await fw.filterFrame(JSON.stringify({ '#': 'm', put: { [junk]: { '>': { '#': 'v5/x' } }, [soul]: { title: 'x' } } }), 'ip');
+    expect(bad.raw).toBeNull();
+  });
+
   it('refuses other spellings of a path, which MySQL would treat as the same row', async () => {
     const r = relay({ [soul]: stored });
     for (const s of ['v5/Posts/post-1', 'V5/posts/post-1', 'v5/p\u00f6sts/post-1', 'v5/p\u00f8sts/post-1', 'v5/posts\u200b/post-1', 'v5/posts/post-1 ',

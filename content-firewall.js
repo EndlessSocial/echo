@@ -319,16 +319,21 @@ export function createContentFirewall(opts) {
       const put = msg && typeof msg === 'object' ? msg.put : null;
       if (!put || typeof put !== 'object') { kept.push(msg); continue; }
       hasPut = true;
+      const souls = Object.keys(put);
       let err = null;
+      let droppedNode = null;
       try {
-        for (const soul of Object.keys(put)) {
+        for (const soul of souls) {
           err = await checkNode(soul, put[soul], ip);
           if (!err && nearby) err = await nearby.checkNode(soul, put[soul], ip);
+          // A node with nothing but bad links is left out; the rest of the message is still good.
+          if (err === 'foreign-link' && mode === 'enforce') { droppedNode = err; delete put[soul]; err = null; continue; }
           if (err) break;
         }
+        if (!err && droppedNode && Object.keys(put).length === 0) err = droppedNode;
       } catch { err = 'invalid-put'; }
       if (!err) { kept.push(msg); continue; }
-      const firstSoul = Object.keys(put).find(s => classifySoul(s) || /(^|\/)nearby(\/|$)/.test(s)) || Object.keys(put)[0] || '?';
+      const firstSoul = souls.find(s => classifySoul(s) || /(^|\/)nearby(\/|$)/.test(s)) || souls[0] || '?';
       log(`[content-firewall] ${mode === 'enforce' ? 'rejected' : 'would reject'} ${firstSoul} from ${ip}: ${err}`);
       if (mode === 'enforce') rejected.push({ id: msg['#'], err });
       else kept.push(msg);
