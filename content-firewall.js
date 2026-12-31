@@ -69,9 +69,11 @@ function privateRead(get) {
 function badLink(soul, node) {
   if (!CONTENT_TREE.test(soul) || !node || typeof node !== 'object') return false;
   const index = CONTENT_INDEX.test(soul);
+  // The community copy of an item shares the sub-nodes (comments) of the main one.
+  const copy = /^(v\d+)\/communities\/[^/]+\/((?:posts|polls)\/[^/]+)$/.exec(soul);
   return Object.entries(node).some(([key, value]) => {
     if (key === '_' || value === null || value === undefined) return false;
-    if (typeof value === 'object') return value['#'] !== `${soul}/${key}`;
+    if (typeof value === 'object') return value['#'] !== `${soul}/${key}` && !(copy && value['#'] === `${copy[1]}/${copy[2]}/${key}`);
     return index; // an index holds links only
   });
 }

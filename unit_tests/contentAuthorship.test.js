@@ -119,6 +119,11 @@ describe('rewriting stored content', () => {
     expect(await r.put('v5/posts', { 'post-1': null })).toBeNull();
     expect(await r.put('v5/posts', { 'post-1': { '#': 'v5/users/evil' } })).toBe('foreign-link');
     expect(await r.put('v5', { posts: { '#': 'v5/users/evil' } })).toBe('foreign-link');
+    // The community copy shares the main copy's comments, and nobody else's.
+    const copy = 'v5/communities/c-1/posts/post-1';
+    const held = relay({ [copy]: post('post-1') });
+    expect(await held.put(copy, { comments: { '#': 'v5/posts/post-1/comments' } })).toBeNull();
+    expect(await held.put(copy, { comments: { '#': 'v5/posts/post-2/comments' } })).toBe('foreign-link');
     expect(await r.put('v5/a/polls/poll-1', { question: 'x' })).toBe('bad-path');
     expect(await r.put('v5/communities/a/b/posts/post-1', { title: 'x' })).toBe('bad-path');
     expect(await r.put('v5/posts/post-1/comments/comment_1', { commentId: 'comment_1' })).toBeNull();
