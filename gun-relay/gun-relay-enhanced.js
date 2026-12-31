@@ -631,8 +631,8 @@ function wireMySQL(gun) {
     let conn;
     try {
       conn = await db.getConnection();
-      const [rows] = await conn.execute('SELECT data FROM gun_nodes WHERE soul = ?', [soul]);
-      if (rows.length === 0) return;
+      const [rows] = await conn.execute('SELECT soul, data FROM gun_nodes WHERE soul = ?', [soul]);
+      if (rows[0]?.soul !== soul) return; // MySQL ignores case; a private node must not answer to another spelling
       const data = JSON.parse(rows[0].data);
       const node = protectedReactionSoul(soul) && soul.split('/').length === 4 ? { envelope: data.envelope } : data;
       gun._.root.on('in', { '@': msg['#'], put: { [soul]: node } });
@@ -1072,8 +1072,9 @@ app.get('/db/soul', async (req, res) => {
     return res.status(400).json(makeError(ErrorCodes.SCHEMA_INVALID, 'soul path contains invalid characters'));
   if (!dbConnected) return res.status(503).json({ error: 'db not connected' });
   try {
-    const [rows] = await db.execute('SELECT data FROM gun_nodes WHERE soul = ?', [soul]);
-    const [row] = rows.length ? await publicRows([{ soul, data: JSON.parse(rows[0].data) }], soul, loadNodes) : [];
+    const [rows] = await db.execute('SELECT soul, data FROM gun_nodes WHERE soul = ?', [soul]);
+    // MySQL ignores case; a private node must not answer to another spelling of its name.
+    const [row] = rows[0]?.soul === soul ? await publicRows([{ soul, data: JSON.parse(rows[0].data) }], soul, loadNodes) : [];
     if (!row) return res.status(404).json({ error: 'not found' });
     res.json(row);
   } catch (err) {

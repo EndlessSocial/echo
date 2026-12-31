@@ -37,6 +37,8 @@ const COMMUNITY_SOUL = /^(v\d+)\/communities\/([^/]+)\//;
 const CONTENT_TREE = /^v\d+(?:\/(?:communities|posts|polls|comments)(?:\/.*)?)?$/;
 // Post and poll nodes live in exactly two places; anything deeper only imitates one.
 const STRAY_CONTENT = /^v\d+\/(?!communities\/[^/]+\/(?:posts|polls)(?:\/|$))[^/]+\/(?:.*\/)?(?:posts|polls)\//;
+const NESTED_CONTENT = /\/(?:posts|polls)\/.*\/(?:posts|polls)\//;
+const OPTION_INDEX = /^v\d+\/(?:communities\/[^/]+\/)?polls\/[^/]+\/options$/;
 const CONTENT_INDEX = /^v\d+\/(?:communities\/[^/]+\/)?(?:posts|polls|comments)$/;
 const OPTION_SOUL = /^(v\d+\/(?:communities\/[^/]+\/)?polls\/[^/]+)\/options\/([^/]+)$/;
 const INVITE_SOUL = /^(v\d+\/(?:communities\/[^/]+\/)?polls\/([^/]+))\/(?:inviteManifest|inviteClaims\/([^/]+))$/;
@@ -65,16 +67,26 @@ function privateRead(get) {
   return isUnlistableSoul(soul) && typeof get['.'] !== 'string';
 }
 
-/** A link inside the content tree must point at the child it is named after. */
-function badLink(soul, node) {
-  if (!CONTENT_TREE.test(soul) || !node || typeof node !== 'object') return false;
-  const index = CONTENT_INDEX.test(soul);
-  // The community copy of an item shares the sub-nodes (comments) of the main one.
-  const copy = /^(v\d+)\/communities\/[^/]+\/((?:posts|polls)\/[^/]+)$/.exec(soul);
-  return Object.entries(node).some(([key, value]) => {
-    if (key === '_' || value === null || value === undefined) return false;
-    if (typeof value === 'object') return value['#'] !== `${soul}/${key}` && !(copy && value['#'] === `${copy[1]}/${copy[2]}/${key}`);
-    return index; // an index holds links only
+const PATH_WORDS = ['communities', 'posts', 'polls', 'comments', 'options', 'users', 'rooms', 'chats',
+  'inviteManifest', 'inviteClaims', 'inviteCodes', 'inviteCodesByCode'];
+const CANONICAL_WORD = new Map(PATH_WORDS.map((w) => [w.toLowerCase(), w]));
+
+/**
+ * MySQL compares souls without regard to case, accents, trailing spaces or invisible characters, so
+ * `v5/Posts/x` would pass as an unknown node here and then overwrite the row of `v5/posts/x`.
+ * Only the exact spelling of a path is accepted. Community ids are names and may hold any letter.
+ */
+function lookalikePath(soul) {
+  const seg = soul.split('/');
+  if (!/^v\d+$/.test(seg[0])) {
+    const fold = seg[0].normalize('NFKD').replace(/[^\x21-\x7e]/g, '').toLowerCase();
+    return /^v\d*(?:\/|$)/.test(fold) && fold !== 'v';
+  }
+  return seg.some((part, i) => {
+    if (i === 2 && seg[1] === 'communities') return /[\s\p{C}]/u.test(part) || part.normalize('NFKD').includes('/');
+    if (/[^\x21-\x7e]/.test(part)) return true;
+    const word = CANONICAL_WORD.get(part.toLowerCase());
+    return word !== undefined && word !== part;
   });
 }
 
@@ -163,9 +175,9 @@ export function createContentFirewall(opts) {
     if (isBlocked(soul, node)) return 'blocked';
     if (stateTooFarAhead(node, now())) return 'state-too-far-ahead';
     if (DM_INDEX.test(soul)) return 'private-index';
-    if (STRAY_CONTENT.test(soul)) return 'bad-path';
-    if (badLink(soul, node)) return 'foreign-link';
+    if (lookalikePath(soul) || STRAY_CONTENT.test(soul) || NESTED_CONTENT.test(soul)) return 'bad-path';
     if (!node || typeof node !== 'object') return null;
+    if (CONTENT_TREE.test(soul) && !(await dropBadLinks(soul, node))) return 'foreign-link';
 
     const option = OPTION_SOUL.exec(soul);
     if (option) return checkOption(soul, node, option[1], option[2]);
@@ -210,6 +222,49 @@ export function createContentFirewall(opts) {
     return null;
   }
 
+  /** Is `target` where `soul`.`key` may lead: the child of that name, or the same thing in the item's other copy? */
+  async function linkAllowed(soul, node, key, target) {
+    if (target === `${soul}/${key}`) return true;
+    if (typeof target !== 'string') return false;
+    const copy = /^(v\d+)\/communities\/[^/]+\/((?:posts|polls)\/[^/]+)$/.exec(soul);
+    if (copy) return target === `${copy[1]}/${copy[2]}/${key}`;
+    // The main index and item may lead into the community the item belongs to.
+    const main = /^(v\d+)\/(posts|polls)(?:\/([^/]+))?$/.exec(soul);
+    const to = main && COMMUNITY_SOUL.exec(target);
+    if (!to) return false;
+    const id = main[3] || key;
+    if (target !== `${main[1]}/communities/${to[2]}/${main[2]}/${id}${main[3] ? `/${key}` : ''}`) return false;
+    const record = (await stored(`${main[1]}/${main[2]}/${id}`)) || (main[3] ? node : await stored(target));
+    return !record?.communityId || record.communityId === to[2];
+  }
+
+  /**
+   * Remove entries that would lead a reader somewhere else, and the `#` and `>` fields an old storage bug
+   * left in many nodes. The rest of the node goes through, so one bad entry can't hold up a re-sync.
+   * @returns {Promise<boolean>} false when nothing worth keeping is left
+   */
+  async function dropBadLinks(soul, node) {
+    const index = CONTENT_INDEX.test(soul);
+    const options = OPTION_INDEX.test(soul) ? await stored(soul) : null;
+    const known = options ? Object.keys(options).filter((k) => !/^[_#>]$/.test(k)) : [];
+    const bad = [];
+    const keys = Object.keys(node).filter((k) => k !== '_');
+    for (const key of keys) {
+      const value = node[key];
+      let ok;
+      if (key === '#' || key === '>') ok = false;
+      // A poll that has its options neither gains nor loses any.
+      else if (known.length >= 2 && (!known.includes(key) || value === null)) ok = false;
+      else if (value === null || value === undefined) ok = true;
+      else if (typeof value === 'object') ok = await linkAllowed(soul, node, key, value['#']);
+      else ok = !index; // an index holds links only
+      if (!ok) bad.push(key);
+    }
+    if (keys.length && bad.length === keys.length) return false;
+    if (mode === 'enforce') for (const key of bad) { delete node[key]; if (node._?.['>']) delete node._['>'][key]; }
+    return true;
+  }
+
   // An option's id and text are fixed once written, and a poll that has its options gets no more.
   async function checkOption(soul, node, pollSoul, key) {
     if (node.text === undefined && node.id === undefined) return null;
@@ -220,7 +275,7 @@ export function createContentFirewall(opts) {
       return clash ? 'author-signature-required' : null;
     }
     const index = await stored(`${pollSoul}/options`);
-    const keys = index ? Object.keys(index).filter((k) => k !== '_') : [];
+    const keys = index ? Object.keys(index).filter((k) => !/^[_#>]$/.test(k)) : [];
     return keys.length >= 2 && !keys.includes(key) ? 'author-signature-required' : null;
   }
 

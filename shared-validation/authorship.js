@@ -31,9 +31,12 @@ const PROTECTED = {
     'requireLogin', 'isPrivate', 'voteTrustPolicy', 'bindingSignature', 'resultsLockedUntil', 'timeLockMode', 'timeLockBlock'],
 };
 
-/** Fields an author can change after publishing, with a new signature. Polls cannot be edited. */
+/**
+ * Fields an author can change after publishing, with a new signature. Only comments can be edited: the
+ * signature of a post carries no edit time, so accepting one would let anybody bring back an older text.
+ */
 const EDITABLE = {
-  post: new Set(['title', 'content', 'contentSignature', 'canonVersion']),
+  post: new Set(),
   comment: new Set(['content', 'contentSignature', 'canonVersion', 'edited', 'editedAt', 'deleted', 'isEncrypted',
     'encryptedContent', 'authTag', 'authorName', 'editSignature']),
   poll: new Set(),
@@ -93,13 +96,14 @@ export function checkContentUpdate(kind, stored, incoming) {
   if (!changed.every((f) => EDITABLE[kind].has(f))) return denied;
 
   const merged = { ...stored, ...incoming };
-  if (kind === 'comment' && merged.editSignature) {
+  // Once an edit is signed, only a newer signed edit replaces it, whatever this write leaves out.
+  if (stored.editSignature || merged.editSignature) {
     const newer = Number(merged.editedAt) > Number(stored.editedAt || 0);
     return newer && verifyRawSchnorr(commentEditPayload(merged), String(merged.editSignature), stored.authorPubkey) ? null : denied;
   }
   // Clients from before edit signatures: public records only, and the content signature itself must be new,
   // so `edited`/`deleted` flags cannot be flipped on someone else's comment.
-  if (merged.isEncrypted || !changed.includes('contentSignature')) return denied;
+  if (stored.deleted || merged.isEncrypted || !changed.includes('contentSignature')) return denied;
   if (changed.includes('authorName')) return denied;
   if (changed.includes('deleted') && merged.content !== '[deleted]') return denied;
   return contentSignatureValid(kind, merged) ? null : denied;
@@ -111,6 +115,9 @@ export function checkContentUpdate(kind, stored, incoming) {
  * @returns {null | 'author-signature-required' | 'author-signature-invalid'}
  */
 export function checkContentCreation(kind, rec) {
+  // An author id that is a key names a person: only that key may sign for it.
+  if (HEX_KEY.test(String(rec.authorId || '')) && !blank(rec.authorPubkey)
+    && String(rec.authorId).toLowerCase() !== String(rec.authorPubkey).toLowerCase()) return 'author-signature-invalid';
   if (rec.isEncrypted) return null; // the signature covers the plaintext, which only members can read
   if (!blank(rec.contentSignature)) return contentSignatureValid(kind, rec) ? null : 'author-signature-invalid';
   return HEX_KEY.test(String(rec.authorId || '')) ? 'author-signature-required' : null;

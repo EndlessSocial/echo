@@ -102,6 +102,9 @@ function isPrivatePoll(d) {
   return d?.isPrivate === true || d?.isPrivate === 'true' || d?.isPrivate === 1;
 }
 
+// An option of a poll, at one of the two places polls live (LIKE also matches paths that only look like it).
+const OPTION_SOUL = /^v\d+\/(?:communities\/[^/]+\/)?polls\/([^/]+)\/options\/[^/]+$/;
+
 // Gun stores the policy as a JSON string.
 function parsePolicy(raw) {
   if (typeof raw !== 'string') return raw || null;
@@ -1131,7 +1134,7 @@ async function handleRequest(req, res) {
           try {
             const o = JSON.parse(optRow.data);
             if (!o?.id || !o?.text) continue;
-            const m = optRow.soul.match(/\/polls\/(poll-[^/]+)\/options\//);
+            const m = OPTION_SOUL.exec(optRow.soul);
             if (!m) continue;
             if (!optionsByPoll.has(m[1])) optionsByPoll.set(m[1], []);
             const ex = optionsByPoll.get(m[1]);
@@ -1334,7 +1337,7 @@ async function handleRequest(req, res) {
           try {
             const o = JSON.parse(optRow.data);
             if (!o?.id || !o?.text) continue;
-            const m = optRow.soul.match(/\/polls\/(poll-[^/]+)\/options\//);
+            const m = OPTION_SOUL.exec(optRow.soul);
             if (!m) continue;
             if (!optionsByPoll.has(m[1])) optionsByPoll.set(m[1], []);
             const ex = optionsByPoll.get(m[1]);
@@ -1389,10 +1392,10 @@ async function handleRequest(req, res) {
               res.end(JSON.stringify({ error: 'invite code required', isPrivate: true })); return;
             }
           }
-          const optRows = await queryMySQL(`SELECT data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 400`, [`${NAMESPACE}/%polls/${escaped}/options/%`, '\\']);
+          const optRows = await queryMySQL(`SELECT soul, data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 400`, [`${NAMESPACE}/%polls/${escaped}/options/%`, '\\']);
           const options = [];
           for (const optRow of optRows || []) {
-            try { const o = JSON.parse(optRow.data); if (o?.id && !options.find(x => x.id === o.id)) options.push({ id: o.id, text: o.text || '', votes: o.votes || 0, voters: [] }); } catch {}
+            try { if (OPTION_SOUL.exec(optRow.soul)?.[1] !== pollId) continue; const o = JSON.parse(optRow.data); if (o?.id && !options.find(x => x.id === o.id)) options.push({ id: o.id, text: o.text || '', votes: o.votes || 0, voters: [] }); } catch {}
           }
           const serialized = serializePoll(d, options, NAMESPACE, Date.now());
           // Enrich with view counts from search_index
@@ -1445,12 +1448,12 @@ async function handleRequest(req, res) {
             return;
           }
           const optRows = await queryMySQL(
-            `SELECT data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 400`,
+            `SELECT soul, data FROM gun_nodes WHERE soul LIKE ? ESCAPE ? LIMIT 400`,
             [`${NAMESPACE}/%polls/${escaped}/options/%`, '\\']
           );
           const options = [];
           for (const optRow of optRows || []) {
-            try { const o = JSON.parse(optRow.data); if (o?.id && !options.find(x => x.id === o.id)) options.push({ id: o.id, text: o.text || '', votes: o.votes || 0 }); } catch {}
+            try { if (OPTION_SOUL.exec(optRow.soul)?.[1] !== pollId) continue; const o = JSON.parse(optRow.data); if (o?.id && !options.find(x => x.id === o.id)) options.push({ id: o.id, text: o.text || '', votes: o.votes || 0 }); } catch {}
           }
           res.writeHead(200, { 'Content-Type': 'application/json', 'Cache-Control': 'public, max-age=30, stale-while-revalidate=60' });
           res.end(JSON.stringify({ locked: false, options, totalVotes: options.reduce((s, o) => s + o.votes, 0) }));

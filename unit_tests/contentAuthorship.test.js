@@ -56,6 +56,12 @@ function relay(records = {}) {
   const fw = createContentFirewall({ loadRecord: async (s) => map.get(s) ?? null, now: () => NOW, log: () => {} });
   const send = (msg) => fw.filterFrame(JSON.stringify(msg), 'ip');
   return {
+    /** The node as Gun gets to see it. */
+    async passed(soul, node) {
+      const out = await send({ '#': 'm', put: { [soul]: { _: { '#': soul, '>': {} }, ...node } } });
+      const { _, ...fields } = out.raw ? JSON.parse(out.raw).put[soul] : {};
+      return fields;
+    },
     async put(soul, node) {
       const out = await send({ '#': 'm', put: { [soul]: { _: { '#': soul, '>': {} }, ...node } } });
       return out.rejected[0]?.err ?? null;
@@ -79,12 +85,12 @@ describe('rewriting stored content', () => {
     expect(await r.put(soul, post('post-1', stranger, { title: 'x' }))).toBe('author-signature-required');
   });
 
-  it('keeps counters, re-syncs and the author\'s own signed edits working', async () => {
+  it('keeps counters and re-syncs working, and has no way to swap in another signed text', async () => {
     const r = relay({ [soul]: stored });
     expect(await r.put(soul, { upvotes: 3, score: 3, commentCount: 1, communityId: 'c-1' })).toBeNull();
     expect(await r.put(soul, { ...stored, imageIPFS: '', authorShowRealName: false, tags: 'a,b' })).toBeNull();
     const edit = signPost({ ...stored, title: 'Better' }, author);
-    expect(await r.put(soul, { title: edit.title, contentSignature: edit.contentSignature })).toBeNull();
+    expect(await r.put(soul, { title: edit.title, contentSignature: edit.contentSignature })).toBe('author-signature-required');
   });
 
   it('freezes unsigned legacy content but lets it re-sync', async () => {
@@ -111,6 +117,36 @@ describe('rewriting stored content', () => {
     const unsigned = { ...post('post-3'), contentSignature: '', authorPubkey: '' };
     expect(await r.put('v5/posts/post-3', unsigned)).toBe('author-signature-required');
     expect(await r.put('v5/posts/post-4', { ...post('post-4'), title: 'swapped' })).toBe('author-signature-invalid');
+  });
+
+  it('drops bad entries but lets the rest of a node through', async () => {
+    const link = (t) => ({ '#': t });
+    const r = relay({ 'v5/polls/poll-1': poll() });
+    // Main index entries may lead to the item's own community copy; '#' and '>' are old storage junk.
+    const good = { 'poll-1': link('v5/communities/c-1/polls/poll-1'), 'poll-2': link('v5/polls/poll-2') };
+    expect(await r.passed('v5/polls', { ...good, '#': 'v5/x', '>': link('v5/polls/poll-1/_/>'), options: link('v5/x') })).toEqual(good);
+    expect(await r.put('v5/polls', { 'poll-1': link('v5/communities/c-evil/polls/poll-1') })).toBe('foreign-link');
+    expect(await r.put('v5/polls', { 'poll-1': link('v5/communities/c-1/polls/poll-9') })).toBe('foreign-link');
+    expect(await r.put('v5/polls/poll-1', { options: link('v5/communities/c-evil/polls/poll-1/options') })).toBe('foreign-link');
+    expect(await r.put('v5/polls/poll-1', { options: link('v5/communities/c-1/polls/poll-1/options') })).toBeNull();
+  });
+
+  it('refuses other spellings of a path, which MySQL would treat as the same row', async () => {
+    const r = relay({ [soul]: stored });
+    for (const s of ['v5/Posts/post-1', 'V5/posts/post-1', 'v5/p\u00f6sts/post-1', 'v5/p\u00f8sts/post-1', 'v5/posts\u200b/post-1', 'v5/posts/post-1 ',
+      '\uff565/posts/post-1', 'v5/communities\uff0fc-1/posts/post-1', 'v5/polls/poll-1/Options/0', 'v5/communities/c-1/polls/x/polls/poll-1/options/0']) {
+      expect([s, await r.put(s, { title: 'x', text: 'x', id: 'x' })]).toEqual([s, 'bad-path']);
+    }
+    expect(await r.put('v5/communities/c-caf\u00e9', { name: 'Caf\u00e9' })).toBeNull();
+    expect(await r.put('usernames/Posts', { pubkey: 'x' })).toBeNull();
+    expect(await r.put('videos/x', { a: 1 })).toBeNull();
+  });
+
+  it('ties an author id that is a key to the key that signs', async () => {
+    const forged = signPost({ ...post('post-5', stranger), authorId: author.publicKey }, stranger);
+    forged.powNonce = solveContentPow({ kind: 'post', id: 'post-5', createdAt: NOW, authorId: author.publicKey });
+    expect(await relay().put('v5/posts/post-5', forged)).toBe('author-signature-invalid');
+    expect(await relay().put('v5/posts/post-5', { ...forged, isEncrypted: true })).toBe('author-signature-invalid');
   });
 
   it('refuses links that lead elsewhere and look-alike paths', async () => {
@@ -150,6 +186,9 @@ describe('comments', () => {
   it('does not let an older signed version come back', async () => {
     const r = relay({ [soul]: edited({ content: 'second' }) });
     expect(await r.put(soul, { ...comment(), edited: true, editedAt: NOW + 9 })).toBe('author-signature-required');
+    expect(await r.put(soul, { ...comment(), editSignature: '', edited: false, editedAt: 0 })).toBe('author-signature-required');
+    const gone = relay({ [soul]: comment({ content: '[deleted]', deleted: true }) });
+    expect(await gone.put(soul, { ...comment(), deleted: false })).toBe('author-signature-required');
   });
 
   it('accepts signed edits of encrypted comments, which it cannot read', async () => {
@@ -175,6 +214,10 @@ describe('polls', () => {
     expect(await r.put(`${soul}/options/0`, { text: 'No' })).toBe('author-signature-required');
     expect(await r.put(`${soul}/options/7`, { id: 'o7', text: 'Spam' })).toBe('author-signature-required');
     expect(await relay().put(`${soul}/options/0`, { id: 'o0', text: 'Yes' })).toBeNull();
+    expect(await r.put(`${soul}/options`, { 7: { '#': `${soul}/options/7` } })).toBe('foreign-link');
+    expect(await r.put(`${soul}/options`, { 1: null })).toBe('foreign-link');
+    expect(await r.put(`${soul}/options`, options)).toBeNull();
+    expect(await relay().put(`${soul}/options`, options)).toBeNull();
   });
 
   it('accepts invite records only from the poll author and the code holder', async () => {
