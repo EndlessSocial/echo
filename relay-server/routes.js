@@ -71,7 +71,7 @@ function authorizeUpload(req, res, purpose, clientIp, limits) {
 const TRENDING_CATEGORY_IDS = new Set(['politics','technology','science','finance','health','sports','environment','education','crypto','gaming','opinion','humour','movies-tv','music','celebrity','story','ask','discussion','news']);
 import { NAMESPACE, resolveNamespace, namespaceOfSoul, belongsToNamespace } from '../shared-validation/namespace.js';
 import fs from 'fs';
-import { inviteKeyPair, normalizeInviteCode, readInviteManifest } from '../shared-validation/pollInvites.js';
+import { codeOpensPoll, normalizeInviteCode } from '../shared-validation/pollInvites.js';
 import { makeTurnCredentials, turnSubject, verifyTurnRequest } from './turn.js';
 import { parseNativeOAuthStart, issueNativeCode, redeemNativeCode } from './native-oauth.js';
 
@@ -117,11 +117,7 @@ async function inviteCodeOpensPoll(d, pollId, rawCode) {
   if (!/^[A-Z0-9]{8,32}$/.test(code)) return false;
   const base = `${NAMESPACE}/polls/${pollId}`;
   const rows = await queryMySQL('SELECT soul, data FROM gun_nodes WHERE soul IN (?, ?)', [`${base}/inviteManifest`, `${base}/inviteCodesByCode/${code}`]);
-  for (const row of rows || []) {
-    if (!row.soul.endsWith('/inviteManifest')) return true; // made before signed invites
-    try { if (readInviteManifest(JSON.parse(row.data), pollId, d.authorPubkey)?.includes(inviteKeyPair(pollId, code).publicKey)) return true; } catch {}
-  }
-  return false;
+  return codeOpensPoll(rows || [], base, pollId, d.authorPubkey, code);
 }
 
 // ─── Poll serialiser helpers ───────────────────────────────────────────────────

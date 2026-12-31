@@ -71,3 +71,20 @@ export function inviteClaimReplaces(next, previous) {
   if (previous.state === 'used') return next.state === 'used' && next.voter === previous.voter;
   return next.at >= previous.at;
 }
+
+/**
+ * Does `code` open a private poll, given the stored rows of its key list and of that code?
+ * The author's signed list decides alone. A plaintext code row carries no signature, so it only counts for
+ * polls without a list, made before there was one.
+ * @param {Array<{ soul: string, data: string }>} rows
+ */
+export function codeOpensPoll(rows, base, pollId, authorPubkey, code) {
+  const row = (soul) => rows.find((r) => r.soul === soul);
+  const manifest = row(`${base}/inviteManifest`);
+  if (manifest) {
+    let keys = null;
+    try { keys = readInviteManifest(JSON.parse(manifest.data), pollId, authorPubkey); } catch { /* unreadable */ }
+    return !!keys && keys.includes(inviteKeyPair(pollId, code).publicKey);
+  }
+  return !!row(`${base}/inviteCodesByCode/${code}`);
+}

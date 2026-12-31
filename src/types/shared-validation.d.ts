@@ -58,5 +58,6 @@ declare module '*shared-validation/pollInvites.js' {
     reservedUntil?: number; reservationId?: string; at?: number;
   }): { key: string; record: SignedRecord };
   export function readInviteClaim(record: unknown, pollId: string, key: string): InviteClaim | null;
+  export function codeOpensPoll(rows: Array<{ soul: string; data: string }>, base: string, pollId: string, authorPubkey: string | undefined, code: string): boolean;
   export function inviteClaimReplaces(next: InviteClaim | null, previous: InviteClaim | null): boolean;
 }

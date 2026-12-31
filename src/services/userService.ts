@@ -297,7 +297,8 @@ export class UserService {
    * Fetch another user's profile and verify their signature.
    * Returns null if the profile is missing or fails verification.
    */
-  static async getUser(userId: string): Promise<UserProfile | null> {
+  /** `ownerKey`: the key the profile must be signed by, when `userId` is an old device id. */
+  static async getUser(userId: string, ownerKey?: string): Promise<UserProfile | null> {
     const gun = GunService.getGun();
     const profile = await new Promise<any>((resolve) => {
       let done = false;
@@ -309,9 +310,9 @@ export class UserService {
 
     if (!profile) return null;
 
-    // Nodes are keyed by public key: only that key may sign one. Older nodes are keyed by device id,
-    // which proves nothing by itself, so there the profile is taken as the key that signed it.
-    const signer = sameKey(profile.publicKey, userId) || sameKey(profile._pub, userId) ? userId : profile.publicKey;
+    // Nodes are keyed by public key: only that key may sign one. Device ids look the same but prove
+    // nothing, so a caller that means one has to say whose it is.
+    const signer = ownerKey ?? (HEX_KEY.test(userId) ? userId : profile.publicKey);
     if (!isProfileOf(profile, signer)) {
       console.warn(`[UserService] Profile for ${userId} failed signature verification`);
       return null;
@@ -376,7 +377,7 @@ export class UserService {
 
     // If the pointer carries a legacy deviceId, try that node first
     if (pointer?.deviceId && pointer.deviceId !== pubkey) {
-      const profile = await this.getUser(pointer.deviceId);
+      const profile = await this.getUser(pointer.deviceId, pubkey);
       if (profile && sameKey(profile.publicKey, pubkey)) return profile;
     }
 

@@ -49,6 +49,8 @@ const DM_INDEX = /^v\d+\/users\/[^/]+\/rooms(?:\/|$)/;
 const LISTING_PRIVATE = /^v\d+\/(?:chats|(?:communities\/[^/]+\/)?polls\/[^/]+\/inviteCodesByCode)$/;
 const CODE_LIST = /^v\d+\/(?:communities\/[^/]+\/)?polls\/[^/]+\/inviteCodes(?:\/|$)/;
 
+const LEGACY_CODE = /^v\d+\/(?:communities\/[^/]+\/)?polls\/[^/]+\/(?:inviteCodes|inviteCodesByCode)\/[^/]+/;
+
 /** Nodes that public reads (Gun, /db/soul, /db/search) never return. */
 export function isPrivateSoul(soul) {
   return typeof soul === 'string' && (DM_INDEX.test(soul) || CODE_LIST.test(soul));
@@ -183,6 +185,9 @@ export function createContentFirewall(opts) {
     if (option) return checkOption(soul, node, option[1], option[2]);
     const invite = INVITE_SOUL.exec(soul);
     if (invite) return checkInvite(soul, node, invite[1], invite[2], invite[3]);
+
+    // Plaintext codes are unsigned: existing ones can still be used, but nobody may add one.
+    if (LEGACY_CODE.test(soul)) return (await stored(soul)) === null ? 'invite-signature-required' : null;
 
     const content = classifySoul(soul);
     if (!content) return null;

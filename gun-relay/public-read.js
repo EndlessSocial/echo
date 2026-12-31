@@ -9,6 +9,8 @@ import { isPrivateSoul, isUnlistableSoul } from '../content-firewall.js';
 
 const COMMUNITY = /^((?:v\d+\/)?communities\/[^/]+)(?:\/|$)/;
 const POLL = /^((?:v\d+\/)?(?:communities\/[^/]+\/)?polls\/[^/]+)(\/.*)?$/;
+// Their names alone give away who talks to whom, or an invite code.
+const UNLISTABLE_CHILD = /^v\d+\/(?:chats|(?:communities\/[^/]+\/)?polls\/[^/]+\/inviteCodesByCode)\//;
 const NAMESPACE_PREFIX = /^(v\d+\/)?/;
 
 const isTrue = (v) => v === true || v === 'true' || v === 1;
@@ -23,7 +25,8 @@ function redactPoll(data) {
  * @param {(souls: string[]) => Promise<Map<string, object>>} loadMany  stored nodes by soul
  */
 export async function publicRows(rows, asked, loadMany) {
-  const visible = rows.filter((r) => !isPrivateSoul(r.soul) && !isUnlistableSoul(r.soul) && !r.soul.startsWith('interpoll-rendezvous'));
+  const visible = rows.filter((r) => !isPrivateSoul(r.soul) && !isUnlistableSoul(r.soul) && !r.soul.startsWith('interpoll-rendezvous')
+    && !(UNLISTABLE_CHILD.test(r.soul) && r.soul !== asked));
 
   const known = new Map(visible.map((r) => [r.soul, r.data]));
   const wanted = new Set();

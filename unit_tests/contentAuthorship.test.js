@@ -6,7 +6,7 @@ import { solveContentPow } from '../shared-validation/contentPow.js';
 import { canonicalJSON } from '../shared-validation/canonical.js';
 import { commentEditPayload } from '../shared-validation/commentEdit.js';
 import { generateKeyPair, signRawSchnorr } from '../shared-validation/signatures.js';
-import { buildInviteClaim, buildInviteManifest, inviteKeyPair, readInviteManifest } from '../shared-validation/pollInvites.js';
+import { buildInviteClaim, buildInviteManifest, codeOpensPoll, inviteKeyPair, readInviteManifest } from '../shared-validation/pollInvites.js';
 import { createHash } from 'node:crypto';
 
 const { dbState } = vi.hoisted(() => ({ dbState: { rows: new Map(), indexed: new Set() } }));
@@ -247,6 +247,36 @@ describe('polls', () => {
     expect(await r.put(claimSoul, used.record)).toBeNull();
     expect(await r.put(claimSoul, { json: used.record.json, sig: '00'.repeat(64) })).toBe('invite-signature-required');
     expect(await relay({ [claimSoul]: used.record }).put(claimSoul, claim('used', stranger.publicKey, 9).record)).toBe('invite-already-used');
+  });
+});
+
+describe('plaintext invite codes from before signed lists', () => {
+  const base = 'v5/polls/poll-1', code = 'ABCD1234';
+  const legacy = { soul: `${base}/inviteCodesByCode/${code}`, data: '{}' };
+
+  it('cannot be added, only used', async () => {
+    expect(await relay().put(legacy.soul, { code, used: false })).toBe('invite-signature-required');
+    expect(await relay().put(`${base}/inviteCodes/0`, { code })).toBe('invite-signature-required');
+    expect(await relay({ [legacy.soul]: { code, used: false } }).put(legacy.soul, { code, used: true })).toBeNull();
+  });
+
+  it('never open a poll that has a signed list', () => {
+    const manifest = (key) => ({ soul: `${base}/inviteManifest`, data: JSON.stringify(buildInviteManifest('poll-1', ['ZZZZZZZZ99999999'], key)) });
+    const opens = (rows, c) => codeOpensPoll(rows, base, 'poll-1', author.publicKey, c);
+    expect(opens([legacy], code)).toBe(true);
+    expect(opens([legacy, manifest(author.privateKey)], code)).toBe(false);
+    expect(opens([manifest(author.privateKey)], 'ZZZZZZZZ99999999')).toBe(true);
+    expect(opens([manifest(stranger.privateKey)], 'ZZZZZZZZ99999999')).toBe(false);
+    expect(opens([], code)).toBe(false);
+  });
+
+  it('and DM rooms are not listed through their children', async () => {
+    const room = { soul: 'v5/chats/a:b', data: {} };
+    const none = async () => new Map();
+    for (const row of [legacy, room]) {
+      expect(await publicRows([row], row.soul.slice(0, row.soul.lastIndexOf('/') + 1), none)).toEqual([]);
+      expect(await publicRows([row], row.soul, none)).toEqual([row]);
+    }
   });
 });
 
