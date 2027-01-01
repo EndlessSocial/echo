@@ -351,7 +351,7 @@ ion-content { --background: transparent; }
 import { rememberVote } from '../utils/resultsRecap';
 import { ui, formatUi, currentLanguage } from "../i18n";
 import { POLL_TEMPLATES, weekdayNames, pickSurprise } from "../utils/pollTemplates";
-import { sharedPollDraft } from "../utils/sharedDraft";
+import { appDraft, sharedPollDraft } from "../utils/sharedDraft";
 import { awardSticker } from '../services/stickerService';
 import { ref, computed, watch, onMounted } from 'vue';
 import DesktopPageShell from '../components/DesktopPageShell.vue';
@@ -778,6 +778,13 @@ onMounted(async () => {
   if (shared && !question.value.trim()) {
     question.value = shared.question;
     if (!description.value.trim()) description.value = shared.description;
+  }
+  const draft = appDraft(route.hash);
+  if (draft?.kind === 'poll' && !question.value.trim()) {
+    question.value = draft.title;
+    description.value = draft.body;
+    const texts = draft.options.length >= 2 ? draft.options : [...draft.options, '', ''].slice(0, 2);
+    options.value = texts.map(t => createOptionDraft(t));
   }
   if (communityStore.communities.length === 0) {
     await communityStore.loadCommunities();

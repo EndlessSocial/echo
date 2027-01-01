@@ -283,6 +283,7 @@ import { useCommunityStore } from '../stores/communityStore';
 import { usePostStore } from '../stores/postStore';
 import { MAX_POST_IMAGES } from '../services/postService';
 import { checkContent } from '../utils/contentGuard';
+import { appDraft } from '../utils/sharedDraft';
 
 const route = useRoute();
 const router = useRouter();
@@ -353,6 +354,11 @@ function onVideoCleared() {
 // Ensure communities are loaded when navigating directly to this page
 // (bypassing HomePage which normally calls loadCommunities on mount).
 onMounted(async () => {
+  const draft = appDraft(route.hash);
+  if (draft?.kind === 'post' && !title.value.trim() && !content.value.trim()) {
+    title.value = draft.title;
+    content.value = draft.body;
+  }
   if (communityStore.communities.length === 0) {
     await communityStore.loadCommunities();
   }
@@ -361,8 +367,8 @@ onMounted(async () => {
   if (joinedCommunities.value.length === 0 && communityStore.communities.length > 0) {
     await communityStore.syncJoinedPrivateCommunitiesFromKeys().catch(() => {});
   }
-  // Pre-select the community from route param if still joined
-  if (communityId && communityStore.isJoined(communityId)) {
+  // Pre-select the community from route param if still joined, or if it was picked in the app
+  if (communityId && (communityStore.isJoined(communityId) || draft?.kind === 'post')) {
     selectedCommunity.value = communityId;
     selectedCommunityObj.value = communityStore.communities.find(c => c.id === communityId) || null;
   }

@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { sharedPollDraft } from '../src/utils/sharedDraft';
+import { appDraft, sharedPollDraft } from '../src/utils/sharedDraft';
 
 describe('sharedPollDraft', () => {
   it('uses the shared title as the question and keeps text and link as context', () => {
@@ -17,5 +17,25 @@ describe('sharedPollDraft', () => {
   it('ignores empty shares and handles repeated query params', () => {
     expect(sharedPollDraft({})).toBeNull();
     expect(sharedPollDraft({ title: ['  Hello  '] })?.question).toBe('Hello');
+  });
+});
+
+describe('appDraft', () => {
+  const link = (draft: unknown) => `#echo-draft=${Buffer.from(JSON.stringify(draft)).toString('base64url')}`;
+
+  it('reads poll and post drafts, including non-ASCII text', () => {
+    expect(appDraft(link({ kind: 'poll', title: 'Café ☕?', body: 'Why', options: ['Oui', '', ' Non '] })))
+      .toEqual({ kind: 'poll', title: 'Café ☕?', body: 'Why', options: ['Oui', 'Non'] });
+    expect(appDraft(link({ kind: 'post', title: 'Hi', body: 'a\n\nb', options: ['x'] })))
+      .toEqual({ kind: 'post', title: 'Hi', body: 'a\n\nb', options: [] });
+  });
+  it('applies the editor limits', () => {
+    const draft = appDraft(link({ kind: 'poll', title: 'x'.repeat(999), body: '', options: Array(20).fill('y'.repeat(200)) }))!;
+    expect([draft.title.length, draft.options.length, draft.options[0].length]).toEqual([200, 10, 100]);
+  });
+  it('ignores anything else', () => {
+    for (const hash of ['', '#comments', '#echo-draft=', '#echo-draft=%%%', '#echo-draft=bm90anNvbg', link(null), link({ kind: 'room' }), link({ kind: 'poll', title: 5 })]) {
+      expect(appDraft(hash)).toBeNull();
+    }
   });
 });

@@ -7,6 +7,7 @@ import android.net.Uri
 import android.os.Build
 import android.os.PersistableBundle
 import android.util.Base64
+import android.widget.Toast
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
@@ -172,6 +173,9 @@ internal fun DraftEditor(
             EchoButton(
                 enabled = if (poll) question.isNotBlank() else title.isNotBlank() && spaceId.isNotBlank(),
                 onClick = {
+                    // Sign-in or first-run setup can swallow the link, so keep a pasteable copy too.
+                    copyDraft()
+                    Toast.makeText(context, "Draft copied too, in case the editor opens empty.", Toast.LENGTH_LONG).show()
                     val draft = if (poll) {
                         JSONObject().put("kind", "poll").put("title", question)
                             .put("body", description).put("options", JSONArray(options))

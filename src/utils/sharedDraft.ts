@@ -25,3 +25,30 @@ export function sharedPollDraft(query: Record<string, unknown>): { question: str
     .filter(Boolean).join('\n\n');
   return { question, description: clip(context, MAX_DESCRIPTION) };
 }
+
+export interface AppDraft { kind: 'poll' | 'post'; title: string; body: string; options: string[] }
+
+const APP_DRAFT = /^#echo-draft=([A-Za-z0-9_-]{1,80000})$/;
+
+/**
+ * Draft handed over by the Android app (DraftEditor.kt) as base64url JSON. It travels in the
+ * URL fragment because browsers never send that part to a server.
+ */
+export function appDraft(hash: string): AppDraft | null {
+  const encoded = APP_DRAFT.exec(hash)?.[1];
+  if (!encoded) return null;
+  try {
+    const binary = atob(encoded.replace(/-/g, '+').replace(/_/g, '/'));
+    const raw = JSON.parse(new TextDecoder().decode(Uint8Array.from(binary, (c) => c.charCodeAt(0))));
+    if (raw?.kind !== 'poll' && raw?.kind !== 'post') return null;
+    const poll = raw.kind === 'poll';
+    const title = str(raw.title).slice(0, poll ? MAX_QUESTION : 300);
+    const body = str(raw.body).slice(0, poll ? MAX_DESCRIPTION : 10_000);
+    const options = poll && Array.isArray(raw.options)
+      ? raw.options.map(str).filter(Boolean).slice(0, 10).map((o: string) => o.slice(0, 100))
+      : [];
+    return title || body || options.length ? { kind: raw.kind, title, body, options } : null;
+  } catch {
+    return null;
+  }
+}
