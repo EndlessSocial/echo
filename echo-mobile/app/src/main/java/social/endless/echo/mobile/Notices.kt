@@ -42,7 +42,16 @@ internal object Notices {
     const val MESSAGES = "messages"
     const val CALLS = "calls"
 
+    /** Before Android 8 there are no channels, so each notification says itself how loud it is. */
+    fun builder(context: Context, channel: String): Notification.Builder =
+        if (Build.VERSION.SDK_INT >= 26) Notification.Builder(context, channel)
+        else @Suppress("DEPRECATION") Notification.Builder(context).apply {
+            if (channel == CALLS) setPriority(Notification.PRIORITY_LOW) else setDefaults(Notification.DEFAULT_ALL)
+            if (channel == MESSAGES) setPriority(Notification.PRIORITY_HIGH)
+        }
+
     fun createChannels(context: Context) {
+        if (Build.VERSION.SDK_INT < 26) return
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
             NotificationChannel(REPLIES, "Replies", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(POLLS, "Poll results", NotificationManager.IMPORTANCE_DEFAULT),
@@ -63,7 +72,7 @@ internal object Notices {
     fun show(context: Context, channel: String, key: String, title: String, text: String, link: Uri, replyTo: String? = null) {
         if (!allowed(context)) return
         val open = Intent(Intent.ACTION_VIEW, link, context, MainActivity::class.java)
-        val notification = Notification.Builder(context, channel)
+        val notification = builder(context, channel)
             .setSmallIcon(R.drawable.ic_notice)
             .setContentTitle(title.take(120)).setContentText(text.take(300))
             .setStyle(Notification.BigTextStyle().bigText(text.take(600)))

@@ -1,6 +1,6 @@
 # Echo Mobile
 
-Echo Mobile is the Kotlin and Jetpack Compose Android client. It installs alongside the Capacitor app as `social.endless.echo.mobile` and supports Android 8.0 and newer.
+Echo Mobile is the Kotlin and Jetpack Compose Android client. It installs alongside the Capacitor app as `social.endless.echo.mobile` and supports Android 7.0 and newer. Android 7 has no `PBKDF2WithHmacSHA256`, no notification channels and no Let’s Encrypt root certificate, so the app brings its own versions. Check changes on an API 24 emulator too: lint does not see missing algorithms.
 
 Build with JDK 21 and Android SDK Platform 37. From the repository root, run `.\android\gradlew.bat -p echo-mobile :app:assembleDebug` on Windows or `bash android/gradlew -p echo-mobile :app:assembleDebug` on Linux and macOS. The debug APK is at `echo-mobile/app/build/outputs/apk/debug/app-debug.apk`.
 

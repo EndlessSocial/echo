@@ -23,7 +23,24 @@ internal object SpaceCrypto {
         val trimmed = password.trim()
         require(trimmed.length >= MIN_PASSWORD) { "Use at least $MIN_PASSWORD characters" }
         val spec = PBEKeySpec(trimmed.toCharArray(), (space + "interpoll-v2").toByteArray(), 600_000, 256)
-        return SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        return try {
+            SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        } catch (_: java.security.NoSuchAlgorithmException) {
+            // Android 7.
+            pbkdf2(trimmed.toByteArray(), spec.salt, spec.iterationCount)
+        }
+    }
+
+    /** The first 32 bytes of PBKDF2 with HMAC-SHA256. */
+    fun pbkdf2(password: ByteArray, salt: ByteArray, rounds: Int): ByteArray {
+        val mac = Mac.getInstance("HmacSHA256").apply { init(SecretKeySpec(password, "HmacSHA256")) }
+        var block = mac.doFinal(salt + byteArrayOf(0, 0, 0, 1))
+        val out = block.copyOf()
+        repeat(rounds - 1) {
+            block = mac.doFinal(block)
+            for (i in out.indices) out[i] = (out[i].toInt() xor block[i].toInt()).toByte()
+        }
+        return out
     }
 
     private fun hmac(key: ByteArray, text: String): ByteArray = Mac.getInstance("HmacSHA256").run {

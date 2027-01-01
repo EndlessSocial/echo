@@ -21,6 +21,13 @@ class PrivateSpaceTest {
     @Suppress("UNCHECKED_CAST")
     private fun options(record: SignedRecord) = (0..1).map { record.puts[0].getValue("$NAMESPACE/polls/poll-1/options/$it") as Map<String, Any?> }
 
+    @Test
+    fun ownKeyDerivationMatchesThePlatform() {
+        val spec = javax.crypto.spec.PBEKeySpec("correct horse é".toCharArray(), "c-ainterpoll-v2".toByteArray(), 1_000, 256)
+        val expected = javax.crypto.SecretKeyFactory.getInstance("PBKDF2WithHmacSHA256").generateSecret(spec).encoded
+        org.junit.Assert.assertArrayEquals(expected, SpaceCrypto.pbkdf2("correct horse é".toByteArray(), "c-ainterpoll-v2".toByteArray(), 1_000))
+    }
+
     @Test fun nothingReadableIsPublished() {
         val space = signer.privateSpace("den", "SECRETSPACE", "SECRETD", listOf("SECRETRULE"), null, key, false, 1_800_000_000_000)
         listOf(space, SpaceCrypto.sealPost(post(), key), sealedPoll(), SpaceCrypto.sealComment(comment(), key)).forEach {

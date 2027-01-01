@@ -68,7 +68,11 @@ internal class CallSound(private val context: Context) {
                 play()
             }
         }
-        context.getSystemService(Vibrator::class.java)?.vibrate(VibrationEffect.createWaveform(longArrayOf(0, 800, 1_200), 0))
+        val rhythm = longArrayOf(0, 800, 1_200)
+        context.getSystemService(Vibrator::class.java)?.let {
+            if (Build.VERSION.SDK_INT >= 26) it.vibrate(VibrationEffect.createWaveform(rhythm, 0))
+            else @Suppress("DEPRECATION") it.vibrate(rhythm, 0)
+        }
     }
 
     private fun silence() {
@@ -81,9 +85,10 @@ internal class CallSound(private val context: Context) {
         talking = true
         video = withVideo
         manager.mode = AudioManager.MODE_IN_COMMUNICATION
-        focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
+        if (Build.VERSION.SDK_INT >= 26) focus = AudioFocusRequest.Builder(AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
             .setAudioAttributes(AudioAttributes.Builder().setUsage(AudioAttributes.USAGE_VOICE_COMMUNICATION).build()).build()
-            .also(manager::requestAudioFocus)
+            .also { manager.requestAudioFocus(it) }
+        else @Suppress("DEPRECATION") manager.requestAudioFocus(null, AudioManager.STREAM_VOICE_CALL, AudioManager.AUDIOFOCUS_GAIN_TRANSIENT_EXCLUSIVE)
         // With a picture the phone is held in front of the face, not at the ear.
         route(withVideo && headset() == null)
     }
@@ -94,7 +99,8 @@ internal class CallSound(private val context: Context) {
         if (Build.VERSION.SDK_INT >= 31) manager.clearCommunicationDevice()
         else @Suppress("DEPRECATION") { manager.isSpeakerphoneOn = false }
         manager.mode = AudioManager.MODE_NORMAL
-        focus?.let(manager::abandonAudioFocusRequest)
+        if (Build.VERSION.SDK_INT >= 26) focus?.let { manager.abandonAudioFocusRequest(it) }
+        else @Suppress("DEPRECATION") manager.abandonAudioFocus(null)
         focus = null
         speakerState.value = false
     }
@@ -145,7 +151,7 @@ class CallForeground : Service() {
         val call = calls?.call?.value ?: Call()
         val open = PendingIntent.getActivity(this, 7, Intent(this, MainActivity::class.java), PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT)
         val stop = PendingIntent.getService(this, 8, Intent(this, CallForeground::class.java).setAction(HANG_UP), PendingIntent.FLAG_IMMUTABLE)
-        val note = Notification.Builder(this, Notices.CALLS).setSmallIcon(R.drawable.ic_notice).setContentTitle("Echo call")
+        val note = Notices.builder(this, Notices.CALLS).setSmallIcon(R.drawable.ic_notice).setContentTitle("Echo call")
             .setContentText("Tap to return to the call").setCategory(Notification.CATEGORY_CALL).setOngoing(true).setContentIntent(open)
             .addAction(Notification.Action.Builder(null, "Hang up", stop).build()).build()
         try {
@@ -176,7 +182,8 @@ class CallForeground : Service() {
     companion object {
         private const val HANG_UP = "hang-up"
         fun start(context: Context) = try {
-            context.startForegroundService(Intent(context, CallForeground::class.java))
+            val intent = Intent(context, CallForeground::class.java)
+            if (Build.VERSION.SDK_INT >= 26) context.startForegroundService(intent) else context.startService(intent)
         } catch (_: IllegalStateException) {
             null
         }

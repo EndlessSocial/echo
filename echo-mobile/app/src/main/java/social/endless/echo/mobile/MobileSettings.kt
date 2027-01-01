@@ -210,7 +210,7 @@ internal fun MobileSettings(
                 appearance.appLock,
             ) { if (secure || appearance.appLock) lock() }
             val widgets = android.appwidget.AppWidgetManager.getInstance(context)
-            if (widgets.isRequestPinAppWidgetSupported) EchoOutlinedButton(onClick = {
+            if (android.os.Build.VERSION.SDK_INT >= 26 && widgets.isRequestPinAppWidgetSupported) EchoOutlinedButton(onClick = {
                 widgets.requestPinAppWidget(android.content.ComponentName(context, FeedWidget::class.java), null, null)
             }) { Text("Add newest posts to the home screen") }
             if (appearance.hidden.isNotEmpty()) EchoOutlinedButton(onClick = appearance::showEverybody) {

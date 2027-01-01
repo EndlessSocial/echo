@@ -379,7 +379,8 @@ internal enum class SignatureState { Verified, Invalid, Unsigned }
 internal fun deletionSignature(stored: Map<String, Any?>): SignatureState {
     val signature = stored.text("editSignature")
     // Deletions from before edit signatures replaced the text and signed that.
-    if (signature.isEmpty()) return commentSignature(stored)
+    // Without that text it is a living comment that somebody else marked as deleted.
+    if (signature.isEmpty()) return if (stored.text("content") == "[deleted]") commentSignature(stored) else SignatureState.Invalid
     val publicKey = stored.text("authorPubkey")
     val named = stored.text("authorId")
     if (isAccountId(named.lowercase()) && !named.equals(publicKey, ignoreCase = true)) return SignatureState.Invalid

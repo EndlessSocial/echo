@@ -1,7 +1,6 @@
 package social.endless.echo.mobile.core
 
 import java.math.BigInteger
-import java.security.AlgorithmParameters
 import java.security.GeneralSecurityException
 import java.security.KeyFactory
 import java.security.KeyPairGenerator
@@ -52,9 +51,10 @@ internal fun canonicalBase64(text: String): ByteArray {
 
 /** NIST P-256 with the raw encodings browsers use. */
 internal object P256 {
-    private val parameters: ECParameterSpec = AlgorithmParameters.getInstance("EC").run {
-        init(ECGenParameterSpec("secp256r1"))
-        getParameterSpec(ECParameterSpec::class.java)
+    // Taken from a key, because Android 7 has no AlgorithmParameters for curves.
+    private val parameters: ECParameterSpec = KeyPairGenerator.getInstance("EC").run {
+        initialize(ECGenParameterSpec("secp256r1"))
+        (generateKeyPair().public as ECPublicKey).params
     }
     private val prime = BigInteger("ffffffff00000001000000000000000000000000ffffffffffffffffffffffff", 16)
 

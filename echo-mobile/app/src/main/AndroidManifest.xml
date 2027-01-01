@@ -17,6 +17,7 @@
     <application
         android:name=".EchoApplication"
         android:allowBackup="false"
+        android:networkSecurityConfig="@xml/network_security"
         android:dataExtractionRules="@xml/data_extraction_rules"
         android:label="Echo Mobile"
         android:icon="@mipmap/ic_launcher"

@@ -18,10 +18,10 @@ android {
 
     defaultConfig {
         applicationId = "social.endless.echo.mobile"
-        minSdk = 26
+        minSdk = 24
         targetSdk = 37
-        versionCode = 7
-        versionName = "1.1.2"
+        versionCode = 8
+        versionName = "1.1.3"
         // 32-bit x86 phones no longer exist. x86_64 stays for emulators and Chromebooks.
         ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         // Tests can point a debug build at relays on the developer's computer. See README.md.
@@ -59,6 +59,9 @@ android {
         }
     }
 
+    // Android 7 lacks java.time, java.nio.file and java.util.Base64.
+    compileOptions.isCoreLibraryDesugaringEnabled = true
+
     packaging {
         // The calling library is large. Compressed, the download is less than half the size.
         jniLibs.useLegacyPackaging = true
@@ -82,8 +85,11 @@ android {
 }
 
 dependencies {
+    coreLibraryDesugaring("com.android.tools:desugar_jdk_libs_nio:2.1.5")
     implementation("androidx.browser:browser:1.10.0")
     implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    // Used on Android 7 only, see EchoApplication.
+    implementation("org.conscrypt:conscrypt-android:2.10.0")
     implementation("androidx.work:work-runtime:2.12.0")
     implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.26.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")

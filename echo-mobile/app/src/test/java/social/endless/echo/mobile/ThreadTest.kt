@@ -53,6 +53,7 @@ class ThreadTest {
         assertNull(readComment(record.fields + ("deleted" to true) + ("editSignature" to "0".repeat(128)), "post-1"))
         assertNull(readComment(gone + ("id" to "comment_6_b"), "post-1"))
         assertNull(readComment(gone + ("authorId" to "0".repeat(64)), "post-1"))
+        assertNull(readComment(record.fields + ("deleted" to true), "post-1"))
         // An edit is signed the same way but is no deletion.
         assertNull(readComment(signer.editedComment(original, "Ho", 9).fields + ("deleted" to true), "post-1"))
     }

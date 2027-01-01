@@ -76,6 +76,14 @@ class EchoApplication : Application() {
 
     override fun onCreate() {
         super.onCreate()
+        // Android 7.0 only speaks TLS with P-256 keys, and the relays' certificates use P-384.
+        if (android.os.Build.VERSION.SDK_INT < 26) {
+            val modern = org.conscrypt.Conscrypt.newProvider()
+            java.security.Security.insertProviderAt(modern, 1)
+            // The built-in client keeps the system's own TLS otherwise. Certificates are still checked by the system.
+            javax.net.ssl.HttpsURLConnection.setDefaultSSLSocketFactory(
+                javax.net.ssl.SSLContext.getInstance("TLS", modern).apply { init(null, null, null) }.socketFactory)
+        }
         Notices.createChannels(this)
     }
 }
