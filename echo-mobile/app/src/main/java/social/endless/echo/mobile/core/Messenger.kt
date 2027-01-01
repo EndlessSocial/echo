@@ -317,7 +317,9 @@ internal class Messenger(
             confirm(from, id, envelope)
             return emptyList()
         }
-        val rowId = if (existing == null && !id.startsWith("dm-receipt-v1:")) id else "in-" + envelope.digest(id, from, me)
+        // "dm-receipt-v1:" and "in-" are ids this phone gives out itself, so nobody else may use them.
+        val reserved = id.startsWith("dm-receipt-v1:") || id.startsWith("in-")
+        val rowId = if (existing == null && !reserved) id else "in-" + envelope.digest(id, from, me)
         val message = ChatMessage(rowId, text, if (sentAt in now - 30 * 86_400_000L..now) sentAt else now, false, Delivery.Delivered)
         val next = chat.copy(messages = (chat.messages + message).sortedBy(ChatMessage::at), removed = false)
         save(next)

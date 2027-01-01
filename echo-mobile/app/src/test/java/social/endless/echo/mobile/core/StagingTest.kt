@@ -230,8 +230,12 @@ class StagingTest {
                     "from" to eveKey.publicKey, "timestamp" to System.currentTimeMillis()) + talk.encrypt(text, peer).toFields()))
             }
             until("bob has them") { bob.chats.value[eveKey.publicKey]?.messages?.any { it.text == "other" } == true }
+            socket.send(Js.stringify(mapOf("type" to "chat-message", "recipientId" to bobKey.publicKey, "messageId" to "in-reserved",
+                "from" to eveKey.publicKey, "timestamp" to System.currentTimeMillis()) + talk.encrypt("third", null).toFields()))
+            until("bob has the third") { bob.chats.value[eveKey.publicKey]!!.messages.any { it.text == "third" } }
             val rows = bob.chats.value[eveKey.publicKey]!!.messages
-            assertEquals(listOf("first", "other"), rows.filter(ChatMessage::visible).map(ChatMessage::text))
+            assertFalse(rows.any { it.id == "in-reserved" })
+            assertEquals(listOf("first", "other", "third"), rows.filter(ChatMessage::visible).map(ChatMessage::text))
             assertEquals(rows.size, rows.map(ChatMessage::id).toSet().size)
             socket.cancel()
         } finally {

@@ -12,7 +12,7 @@ For the APK to give people, run `:app:assembleRelease` instead. It is minified a
 | --- | --- |
 | Feed and Search | Public posts and polls, pull to refresh, older pages, Mine and Relay scopes, topics, tag filters, relay search with an offline fallback, photos and IPFS video. Authors who did not choose to show their name get the same pseudonym as on the web. |
 | Post and poll details | Voting with a verifiable receipt, threaded replies, likes and dislikes, editing and deleting your own replies, hiding people, saving, sharing. Results follow the poll's own rules. |
-| Publish | Posts with up to four photos, polls, and new public spaces. Drafts persist, and text and photos can be shared into the app. |
+| Publish | Posts with up to eight photos, polls, and new public spaces. Drafts persist, and text and photos can be shared into the app. |
 | Messages | End-to-end encrypted conversations with web and Android users: text, photos and files, delivery state, typing, security codes, and a warning when somebody's device changes. |
 | Account | Signing key in the Android Keystore, 24-word recovery phrase (the same as on the web), profile, vote receipts, and everything still waiting to be sent. |
 | Orbit, Spaces, Saved, Network, Resilience | Public map and directory, local follows, offline reading list, relay checks. |
