@@ -7,7 +7,10 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.ExperimentalCoroutinesApi
 import kotlinx.coroutines.Job as Task
 import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
 import kotlinx.coroutines.cancel
+import kotlinx.coroutines.coroutineScope
 import kotlinx.coroutines.channels.Channel
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableSharedFlow
@@ -116,7 +119,9 @@ internal interface CallSignals {
 
 /** Signals over the graph relay, in an inbox named after the account. Only while the app is open. */
 internal class GraphCallSignals(
-    private val relays: Relays, private val account: AccountKey, private val scope: CoroutineScope, private val clock: () -> Long = System::currentTimeMillis,
+    private val relays: Relays, private val account: AccountKey, private val scope: CoroutineScope,
+    /** Accounts that may call. */
+    private val contacts: () -> Set<String>, private val clock: () -> Long = System::currentTimeMillis,
 ) : CallSignals {
     private val me = account.publicKey
     private val wake = Channel<Unit>(Channel.CONFLATED)
@@ -124,6 +129,7 @@ internal class GraphCallSignals(
     private val arrivals = MutableSharedFlow<CallSignal>(extraBufferCapacity = 64)
     val received: SharedFlow<CallSignal> = arrivals
     private val seen = LinkedHashSet<String>()
+    private val sentAt = java.util.concurrent.atomic.AtomicLong()
     private var task: Task? = null
 
     fun start() {
@@ -156,39 +162,64 @@ internal class GraphCallSignals(
             graph.send(graphOf(inbox, mapOf("open" to now)))
             graph.forget(inbox)
         }
-        // Ids carry their time, so that old entries need not be fetched. The signature decides what is believed.
-        val fresh = graph.node(inbox).orEmpty().filter { (id, value) ->
-            id != "_" && value != null && id !in seen && now - (id.split('-').getOrNull(1)?.toLongOrNull() ?: 0) < CallWire.LIFETIME
-        }.keys.sortedBy { it.split('-')[1].toLong() }.take(64)
-        fresh.forEach { id ->
+        // Ids carry their time and the start of the sender's key. What strangers leave here is not even fetched, and
+        // nothing on the relay shows them that this phone is listening. The signature decides what is believed.
+        val known = contacts()
+        val prefixes = known.mapTo(HashSet()) { it.take(8) }
+        val due = graph.node(inbox).orEmpty().filter { (id, value) ->
+            value != null && id !in seen && id.substringBefore('-') in prefixes &&
+                now - (id.split('-').getOrNull(1)?.toLongOrNull() ?: 0) < CallWire.LIFETIME
+        }.keys.sortedBy { it.split('-')[1].toLong() }
+        if (due.size > BATCH) wake.trySend(Unit)
+        val found = coroutineScope { due.take(BATCH).map { id -> async { id to withTimeoutOrNull(1_500) { fetch("$inbox/$id") } } }.awaitAll() }
+        found.forEach { (id, fields) ->
             seen += id
             if (seen.size > 2_000) seen -= seen.first()
-            var fields: Map<String, Any?>? = null
-            // The relay hands out a node in parts, in no particular order, and may announce it before it has any.
-            for (attempt in 0 until 12) {
-                if (attempt > 0) delay(25L * attempt)
-                fields = graph.node("$inbox/$id")
-                if (fields?.keys.orEmpty().containsAll(CallWire.fields)) break
-                if (fields.isNullOrEmpty()) graph.forget("$inbox/$id")
-            }
             graph.forget("$inbox/$id")
-            val signal = fields?.takeIf { it["msgId"] == id }?.let { CallWire.open(it, me, clock()) } ?: return@forEach
+            val signal = fields?.takeIf { it["msgId"] == id }?.let { CallWire.open(it, me, clock()) }?.takeIf { it.from in known } ?: return@forEach
             arrivals.emit(signal)
             // Signals hold network addresses. Take them off the relay once they have been read.
-            graph.send(graphOf(inbox, mapOf(id to Cleared)) + ("$inbox/$id" to mapOf("sdp" to Cleared, "candidate" to Cleared)))
+            graph.send(graphOf(inbox, mapOf(id to Cleared)) + ("$inbox/$id" to blank))
+        }
+    }
+
+    /** The relay hands out a node in parts, in no particular order, and may announce it before it has any. */
+    private suspend fun fetch(soul: String): Map<String, Any?> {
+        var wait = 25L
+        while (true) {
+            val fields = graph.node(soul)
+            if (fields != null && fields.keys.containsAll(CallWire.fields)) return fields
+            if (fields.isNullOrEmpty()) graph.forget(soul)
+            delay(wait)
+            wait = (wait * 2).coerceAtMost(200)
         }
     }
 
     override suspend fun send(to: String, kind: String, call: String, sdp: Map<String, Any?>?, candidate: Map<String, Any?>?, meta: Map<String, Any?>): Boolean = try {
-        val envelope = CallWire.seal(account, to, kind, call, clock(), sdp, candidate, meta)
+        val envelope = CallWire.seal(account, to, kind, call,
+            // The other side reads them in the order of their times, so no two may be the same.
+            sentAt.updateAndGet { maxOf(clock(), it + 1) }, sdp, candidate, meta)
         val id = envelope.getValue("msgId") as String
         graph.send(graphOf("$ROOT/$to/$id", envelope))
+        // Nobody can use it after that, so it does not have to lie around when the other side never read it.
+        if (sdp != null || candidate != null) scope.launch {
+            delay(CallWire.LIFETIME)
+            try {
+                graph.send(mapOf("$ROOT/$to/$id" to blank))
+            } catch (_: IOException) {
+                // Tried once. The next call does not depend on it.
+            }
+            if (task?.isActive != true) graph.close()
+        }
         true
     } catch (_: IOException) {
         false
     }
 
     private companion object {
+        const val BATCH = 64
+        /** Everything except the id, so that nothing tells who called whom. */
+        val blank: Map<String, Any> = (CallWire.fields - "msgId").associateWith { Cleared }
         const val ROOT = "$NAMESPACE/server-config/rtc-signal"
     }
 }
@@ -258,9 +289,10 @@ internal class Calls(
         }
     }
 
-    fun accept() = act {
+    /** [id] is the call that was on screen: while permissions were asked, another one may have come in. */
+    fun accept(id: String) = act {
         val call = state.value
-        if (call.phase != CallPhase.Incoming || lineState.value != null) return@act
+        if (call.id != id || call.phase != CallPhase.Incoming || lineState.value != null) return@act
         timers.remove("ring")?.cancel()
         if (!media(call.id)) return@act send("call-end", call)
         happened(CallEvent.Accepted)

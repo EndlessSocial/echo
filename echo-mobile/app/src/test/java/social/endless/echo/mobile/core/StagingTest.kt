@@ -71,8 +71,8 @@ class StagingTest {
         try {
             val annKey = AccountKey.generate()
             val bobKey = AccountKey.generate()
-            val ann = GraphCallSignals(relays, annKey, scope)
-            val bob = GraphCallSignals(relays, bobKey, scope)
+            val ann = GraphCallSignals(relays, annKey, scope, { emptySet() })
+            val bob = GraphCallSignals(relays, bobKey, scope, { setOf(annKey.publicKey) })
             val heard = java.util.Collections.synchronizedList(ArrayList<CallSignal>())
             scope.launch { bob.received.collect { heard += it } }
             bob.start()
@@ -85,6 +85,13 @@ class StagingTest {
             assertEquals((0..4).map { "$it" }, heard.drop(1).map { it.candidate!!["candidate"] })
             val inbox = "$NAMESPACE/server-config/rtc-signal/" + bobKey.publicKey
             until("taken off") { runBlocking { relays.node(inbox) }.orEmpty().filterKeys { it != "_" && it != "open" }.values.all { it == null } }
+            assertTrue(heard.all { it.from == annKey.publicKey })
+            // A stranger is not heard, and sees no sign that anybody is there.
+            val eveKey = AccountKey.generate()
+            GraphCallSignals(relays, eveKey, scope, { emptySet() }).send(bobKey.publicKey, "call-invite", id)
+            delay(1_500)
+            assertEquals(6, heard.size)
+            assertEquals(1, relays.node(inbox)!!.count { it.key.startsWith(eveKey.publicKey.take(8)) && it.value != null })
             bob.stop()
         } finally {
             scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()

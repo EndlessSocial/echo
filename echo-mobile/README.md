@@ -36,6 +36,7 @@ Everything a person does goes through a queue on the phone (`core/Outbox.kt`) an
 - The app does not report which posts somebody looked at, so reading in it does not raise view counts.
 
 - Calls depend on the networks in between. When neither side can be reached directly, they only work if the relay offers a TURN server (`TURN_SECRET`, `TURN_URLS`).
+- Call signals are signed but not encrypted, as on the web, so the relay and anybody reading the graph can see who calls whom and the network addresses while a call is set up. The app removes them once read, or after a minute. Encrypting them needs a change in both clients.
 - In a private space the relay still sees when something was posted, who wrote a poll or reply, and how many votes each option has.
 
 ## Code that has a twin elsewhere

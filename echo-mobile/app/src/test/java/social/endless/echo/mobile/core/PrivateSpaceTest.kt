@@ -50,6 +50,8 @@ class PrivateSpaceTest {
     @Test fun aRetryIsTheSameRecord() {
         assertEquals(SpaceCrypto.sealPost(post(), key).fields, SpaceCrypto.sealPost(post(), key).fields)
         assertEquals(sealedPoll().puts, sealedPoll().puts)
+        val prefix = ProofOfWork.contentPrefix("post", "post-9", 1, "a")
+        assertEquals(1, (1..25).map { ProofOfWork.solve(prefix, 10, workers = 1 + it % 4) }.toSet().size)
     }
 
     @Test fun inviteLinksRoundTrip() {

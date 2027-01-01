@@ -120,30 +120,29 @@ internal object ProofOfWork {
         // A relay names some difficulties, so never let one keep the phone busy for minutes.
         require(bits in 1..26) { "Unreasonable difficulty" }
         val bytes = prefix.toByteArray(Charsets.UTF_8)
-        val found = AtomicLong(-1)
-        val done = AtomicBoolean()
+        // Always the smallest answer: a record that is sent again has to be the same, and relays refuse a changed one.
+        val best = AtomicLong(Long.MAX_VALUE)
+        val stopped = AtomicBoolean()
         val threads = (0 until workers).map { worker ->
             thread(name = "echo-pow-$worker", priority = Thread.NORM_PRIORITY - 1) {
                 val attempt = Attempt(bytes, radix)
                 var counter = worker.toLong()
-                while (!done.get()) {
-                    repeat(2_000) {
-                        if (!done.get() && attempt.zeroBits(counter) >= bits) {
-                            found.compareAndSet(-1, counter)
-                            done.set(true)
-                        }
-                        counter += workers
+                while (counter < best.get() && !stopped.get()) {
+                    if (attempt.zeroBits(counter) >= bits) {
+                        val mine = counter
+                        best.updateAndGet { minOf(it, mine) }
                     }
+                    counter += workers
                 }
             }
         }
         try {
             threads.forEach(Thread::join)
         } catch (interrupted: InterruptedException) {
-            done.set(true)
+            stopped.set(true)
             throw interrupted
         }
-        return found.get()
+        return best.get()
     }
 
     /** shared-validation/contentPow.js */

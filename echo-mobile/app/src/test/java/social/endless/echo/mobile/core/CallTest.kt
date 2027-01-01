@@ -65,7 +65,7 @@ class CallTest {
         until("bob rings") { bob.phase == CallPhase.Incoming }
         assertTrue(bob.calls.call.value.video)
         assertTrue("no microphone before answering", bob.lines.isEmpty())
-        bob.calls.accept()
+        bob.calls.accept(bob.calls.call.value.id)
         until("both talk") { ann.phase == CallPhase.Active && bob.phase == CallPhase.Active }
         until("candidates") { "ice a" in bob.lines.single().steps }
         assertTrue("candidates wait for the description", bob.lines.single().steps.indexOf("ice a") > bob.lines.single().steps.indexOf("answer OFFER"))
@@ -109,7 +109,7 @@ class CallTest {
         until("bob yields") { bob.phase == CallPhase.Incoming }
         assertEquals(CallPhase.Outgoing, ann.phase)
         assertEquals(ann.calls.call.value.id, bob.calls.call.value.id)
-        bob.calls.accept()
+        bob.calls.accept(bob.calls.call.value.id)
         until("talking") { ann.phase == CallPhase.Active && bob.phase == CallPhase.Active }
     }
 
@@ -127,6 +127,7 @@ class CallTest {
         val dan = Phone("d", net)
         cat.calls.start("d", false)
         until("rings") { dan.phase == CallPhase.Incoming }
+        dan.calls.accept("a call that is over")
         dan.calls.receive(CallSignal("call-end", "e", dan.calls.call.value.id))
         delay(50)
         assertEquals(CallPhase.Incoming, dan.phase)

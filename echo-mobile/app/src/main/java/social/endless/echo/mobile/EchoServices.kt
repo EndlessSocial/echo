@@ -246,14 +246,15 @@ internal class EchoServices(private val app: Application) {
         callLogState.value = (store.read("calls")?.get("calls") as? List<*>).orEmpty().mapNotNull { it.asFields() }.map { f ->
             CallRecord(f.text("peer"), f.text("kind"), f.long("at"), f.long("seconds"), f["video"] == true, f["outgoing"] == true)
         }
-        val signals = GraphCallSignals(relays, account, scope)
+        // Only people this person has written to can make the phone ring.
+        fun contacts(): Set<String> {
+            val hidden = app.getSharedPreferences("echo-mobile-settings", 0).getStringSet("hidden-people", emptySet()).orEmpty()
+            return messenger.chats.value.values.filter { chat -> !chat.removed && chat.peer !in hidden && chat.messages.any { it.outgoing && it.visible } }
+                .mapTo(HashSet()) { it.peer }
+        }
+        val signals = GraphCallSignals(relays, account, scope, ::contacts)
         val calls = Calls(account.publicKey, signals, scope, { video, events -> RtcLine(app, video, events) }, { callServers(relays, account) },
-            allowed = { peer ->
-                val chat = messenger.chats.value[peer]
-                // Only people this person has written to can make the phone ring.
-                chat != null && !chat.removed && chat.messages.any { it.outgoing && it.visible } &&
-                    peer !in app.getSharedPreferences("echo-mobile-settings", 0).getStringSet("hidden-people", emptySet()).orEmpty()
-            }, log = ::remember)
+            allowed = { it in contacts() }, log = ::remember)
         callSignals = signals
         callState.value = calls
         callTasks = scope.launch {

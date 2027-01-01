@@ -111,7 +111,8 @@ internal fun CallScreen(calls: Calls, call: Call, title: String) {
     val line by calls.line.collectAsState()
     val rtc = line as? RtcLine
     val speaker by sound.speaker.collectAsState()
-    val answer = rememberCallPermission { calls.accept() }
+    var answering by remember { mutableStateOf("") }
+    val answer = rememberCallPermission { calls.accept(answering) }
     val view = LocalView.current
     val focus = LocalFocusManager.current
     val keyboard = LocalSoftwareKeyboardController.current
@@ -158,7 +159,7 @@ internal fun CallScreen(calls: Calls, call: Call, title: String) {
             when {
                 call.phase == CallPhase.Incoming -> {
                     CallButton("Decline", HANDSET, Color(0xFFD93636), Color.White) { calls.hangUp() }
-                    CallButton("Answer", HANDSET, Color(0xFF3DFF7A), Color.Black) { answer(call.video) }
+                    CallButton("Answer", HANDSET, Color(0xFF3DFF7A), Color.Black) { answering = call.id; answer(call.video) }
                 }
                 call.live -> {
                     fun tint(on: Boolean) = if (on) Color.White to Color.Black else Color(0xFF2A312A) to Color.White
