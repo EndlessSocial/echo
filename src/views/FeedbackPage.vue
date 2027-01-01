@@ -74,8 +74,11 @@ const message = ref('');
 const contact = ref('');
 const sent = ref(false);
 
-// The page the user came from, so a bug report says where it happened.
-const fromPath = typeof route.query.from === 'string' ? route.query.from : '';
+// The kind of page the user came from, so a bug report says where it happened. Only the
+// route pattern is sent: real URLs can hold invite keys, receipt codes and who someone chats with.
+const fromPath = typeof route.query.from === 'string' && route.query.from.startsWith('/')
+  ? router.resolve(route.query.from).matched.at(-1)?.path ?? ''
+  : '';
 
 async function submit() {
   const ok = await feedback.send({ kind: kind.value, message: message.value, contact: contact.value, path: fromPath });
