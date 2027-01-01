@@ -183,6 +183,8 @@ class StagingTest {
         assertFalse(content.contentEquals(File(cache, read.id).readBytes()))
         val renamed = Attachment.read(message.replace("a.jpg", "b.exe"))!!
         assertTrue(runCatching { renamed.open(relays, cache) }.exceptionOrNull() is IOException)
+        val key = Js.parseObject(message).obj("media")!!.text("mediaKey")
+        listOf("AAAA", "", "no base64!").forEach { assertNull(Attachment.read(message.replace(key, it))) }
         assertNull(Attachment.read("{\"_file\":true,\"media\":{\"mediaId\":\"../../x\"}}"))
     }
 
@@ -195,6 +197,46 @@ class StagingTest {
             delay(100)
         }
         throw AssertionError("Timed out: $what")
+    }
+
+    /** A modified client can reuse message ids. Every row still needs its own. */
+    @Test
+    fun repeatedMessageIdsStayApart() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        val bobKey = AccountKey.generate()
+        val eveKey = AccountKey.generate()
+        val bob = messenger(bobKey, folder.newFolder("bob-ids"), scope)
+        try {
+            bob.start()
+            until("bob online") { bob.status.value == Messenger.Status.Online }
+            val memory = HashMap<String, Map<String, Any?>>()
+            val own = OwnIdentity(object : OwnIdentity.Store {
+                override fun read(name: String) = memory[name]
+                override fun write(name: String, value: Map<String, Any?>) { memory[name] = value }
+            }, eveKey)
+            val talk = Conversation(own, eveKey.publicKey, bobKey.publicKey, emptyMap())
+            val bundle = Bundle.verify(relays.get("/api/signal-bundle/" + bobKey.publicKey).body, bobKey.publicKey)
+            var registered = false
+            val socket = relays.openApiSocket(object : okhttp3.WebSocketListener() {
+                override fun onMessage(webSocket: okhttp3.WebSocket, text: String) {
+                    val frame = Js.parseObject(text)
+                    if (frame["type"] == "welcome") webSocket.send(Js.stringify(Relays.registration(RecordSigner(eveKey), "eve-peer", frame.text("regNonce"))))
+                    if (frame["type"] == "registered") registered = true
+                }
+            })
+            until("eve online") { registered }
+            listOf("first" to bundle, "first" to null, "other" to null).forEach { (text, peer) ->
+                socket.send(Js.stringify(mapOf("type" to "chat-message", "recipientId" to bobKey.publicKey, "messageId" to "msg-same",
+                    "from" to eveKey.publicKey, "timestamp" to System.currentTimeMillis()) + talk.encrypt(text, peer).toFields()))
+            }
+            until("bob has them") { bob.chats.value[eveKey.publicKey]?.messages?.any { it.text == "other" } == true }
+            val rows = bob.chats.value[eveKey.publicKey]!!.messages
+            assertEquals(listOf("first", "other"), rows.filter(ChatMessage::visible).map(ChatMessage::text))
+            assertEquals(rows.size, rows.map(ChatMessage::id).toSet().size)
+            socket.cancel()
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        }
     }
 
     @Test

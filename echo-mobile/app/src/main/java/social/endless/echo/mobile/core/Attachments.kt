@@ -75,7 +75,13 @@ internal class Attachment private constructor(private val fields: Map<String, An
             }
             val media = fields.obj("media") ?: return null
             if (fields["_encryptedMedia"] != 1L || media["version"] != 1L || !safeId.matches(media.text("mediaId"))) return null
-            return Attachment(media).takeIf { it.size in 0..100L * 1024 * 1024 }
+            // Checked here, so that a broken key from somebody else can never fail later on screen.
+            val usable = try {
+                canonicalBase64(media.text("mediaKey")).size == 32 && canonicalBase64(media.text("mediaIV")).size == 12
+            } catch (_: ChatException) {
+                false
+            }
+            return Attachment(media).takeIf { usable && it.size in 0..100L * 1024 * 1024 }
         }
 
         suspend fun send(relays: Relays, signer: RecordSigner, content: ByteArray, type: String, name: String): Attachment = withContext(Dispatchers.IO) {

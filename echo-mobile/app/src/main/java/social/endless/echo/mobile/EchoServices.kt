@@ -6,6 +6,8 @@ import android.security.keystore.KeyGenParameterSpec
 import android.security.keystore.KeyProperties
 import android.util.AtomicFile
 import android.util.Base64
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.work.BackoffPolicy
 import androidx.work.Constraints
 import androidx.work.CoroutineWorker
@@ -30,6 +32,7 @@ import social.endless.echo.mobile.core.Chat
 import social.endless.echo.mobile.core.ChatMessage
 import social.endless.echo.mobile.core.EncryptedStore
 import social.endless.echo.mobile.core.Job
+import social.endless.echo.mobile.core.JobState
 import social.endless.echo.mobile.core.JsonFile
 import social.endless.echo.mobile.core.Ledger
 import social.endless.echo.mobile.core.Messenger
@@ -165,6 +168,9 @@ internal class EchoServices(private val app: Application) {
     /** The conversation on screen, which needs no notification. */
     @Volatile var openChat: String? = null
     @Volatile var visible = false
+    /** App lock. Kept for the process, because rotating or a new text size recreates the activity. */
+    var unlocked by androidx.compose.runtime.mutableStateOf(false)
+    var leftAt = 0L
     val messagesOn: Boolean get() = preferences.getBoolean("messages-on", false)
 
     /** Returns what went wrong, or null. */
@@ -247,7 +253,15 @@ internal class EchoServices(private val app: Application) {
 
     init {
         scope.launch {
+            var knownSpaces: Set<String>? = null
             outbox.state.collect { jobs ->
+                val spaces = jobs.filter { it.kind == "space" && it.state == JobState.Sent }.associateBy { it.recordId }
+                // Whoever creates a space wants to write in it. Not before the relay has confirmed that the name was free.
+                knownSpaces?.let { known -> spaces.keys - known }?.firstOrNull()?.let { id ->
+                    app.getSharedPreferences("post-draft", 0).edit().putString("space", id)
+                        .putString("space-name", spaces.getValue(id).input.text("displayName")).apply()
+                }
+                knownSpaces = spaces.keys
                 // A refused vote takes its receipt back.
                 receiptState.value = ledger.receipts
                 watch.remember(jobs)
@@ -289,6 +303,7 @@ internal class EchoServices(private val app: Application) {
         messengerTasks?.cancel()
         messengerState.value = null
         preferences.edit().putBoolean("messages-on", false).apply()
+        Notices.clearAll(app)
         accountState.value = next
         scope.launch { loadProfile() }
         return true

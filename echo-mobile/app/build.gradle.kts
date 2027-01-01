@@ -20,8 +20,10 @@ android {
         applicationId = "social.endless.echo.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 3
-        versionName = "0.3.0"
+        versionCode = 4
+        versionName = "1.0.0"
+        // 32-bit x86 phones no longer exist. x86_64 stays for emulators and Chromebooks.
+        ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         // Tests can point a debug build at relays on the developer's computer. See README.md.
         val api = providers.gradleProperty("echoApi").getOrElse("https://interpoll.endless.social")
         val graph = providers.gradleProperty("echoGraph").getOrElse("https://interpoll2.endless.social")
@@ -48,6 +50,12 @@ android {
             isShrinkResources = true
             proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
             signingConfig = signingConfigs.findByName("release")
+        }
+        // The release build as it is, but allowed to talk to test relays. Never for publishing.
+        create("staging") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
 

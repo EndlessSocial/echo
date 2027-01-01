@@ -4,38 +4,62 @@ Echo Mobile is the Kotlin and Jetpack Compose Android client. It installs alongs
 
 Build with JDK 21 and Android SDK Platform 37. From the repository root, run `.\android\gradlew.bat -p echo-mobile :app:assembleDebug` on Windows or `bash android/gradlew -p echo-mobile :app:assembleDebug` on Linux and macOS. The debug APK is at `echo-mobile/app/build/outputs/apk/debug/app-debug.apk`.
 
-For the APK to give people, run `:app:assembleRelease` instead. It is minified to about 2.3 MB, against about 16 MB for the debug build. It is signed when `~/.interpoll-signing/keystore.properties` exists (the same key as the Capacitor app) and unsigned otherwise. Raise `versionCode` in `app/build.gradle.kts` for every release. A debug install has to be removed before a release build can be installed, because their signatures differ.
+For the APK to give people, run `:app:assembleRelease` instead. It is minified and about 7 MB, most of it the signature library for three processor types. It is signed when `~/.interpoll-signing/keystore.properties` exists (the same key as the Capacitor app) and unsigned otherwise. Raise `versionCode` in `app/build.gradle.kts` for every release. A debug install has to be removed before a release build can be installed, because their signatures differ. Removing the app also removes the account, so save the recovery phrase first.
 
-Run `:app:testDebugUnitTest` and `:app:lintRelease` before pushing. `Pseudonym.kt` is a port of `src/utils/pseudonym.ts`; change both together.
-
-## Android screens available now
+## What the app does itself
 
 | Screen | Native behavior |
 | --- | --- |
-| Feed and Search | Public posts and polls, pull to refresh, older pages, Mine and Relay scopes, topics, multiple tag filters, and search of every public item through the relay, falling back to loaded and saved items when offline. Older pages load while scrolling. For You ranks each loaded page by follows and views. Latest keeps the relay order. The feed toolbar stays visible when scrolling, and post photos (from the public graph or IPFS) and IPFS videos have previews. Authors who did not choose to show their name get the same per-item pseudonym as on the web. |
-| Post and poll details | Text, tags, native share links, saved items, public reply counts, images and IPFS playback. Poll results are shown only when current public feed data permits them. |
-| Orbit and Spaces | Public map, searchable and sortable space directory, individual space feeds, and local follows. The public directory and up to 100 recent feed entries are available offline. Nearby opens Echo's existing consent flow. |
-| Saved | Local reading list with text and hashtag search and separate post and poll filters. Saved records are independent of the recent-feed cache. |
-| Publish | Persistent post and poll drafts, poll choices, public space selection, and Android share input. Continue in Echo editor opens the web editor with the draft filled in (`appDraft` in `src/utils/sharedDraft.ts`) and also copies it. |
-| Messages | Local contact and draft search, a separate chat header and keyboard-aware composer, emoji insertion, protected clipboard copy, and Android Keystore encryption for explicit local saves. The web inbox still handles live messages, rooms, attachments, and calls. |
-| Account and Settings | Local theme, feed order, introduction, and media preview preferences. Account sign-in uses the existing web flow until native deployment prerequisites are met. Media playback requires a tap. |
-| Bottom tabs | Feed, Orbit, Publish, Messages, and Network by default. Hold and drag to swap tabs. Hold and release to replace a tab, or open App settings and select Customize bottom tabs. The order is stored on the device. |
-| Feed actions | Public reaction and reply counts when the API includes them, permitted poll tallies, and Android sharing. Like and Dislike open the item on Echo. The Vue Filter action requires moderation permissions. |
-| Network and Resilience | Network follows the web screen’s section order and checks public HTTPS reachability. Open Echo on the web for mesh peers, anonymity, relay configuration, and transport. Relay activity and Resilience contain metrics and diagnostic tools. |
+| Feed and Search | Public posts and polls, pull to refresh, older pages, Mine and Relay scopes, topics, tag filters, relay search with an offline fallback, photos and IPFS video. Authors who did not choose to show their name get the same pseudonym as on the web. |
+| Post and poll details | Voting with a verifiable receipt, threaded replies, likes and dislikes, editing and deleting your own replies, hiding people, saving, sharing. Results follow the poll's own rules. |
+| Publish | Posts with up to four photos, polls, and new public spaces. Drafts persist, and text and photos can be shared into the app. |
+| Messages | End-to-end encrypted conversations with web and Android users: text, photos and files, delivery state, typing, security codes, and a warning when somebody's device changes. |
+| Account | Signing key in the Android Keystore, 24-word recovery phrase (the same as on the web), profile, vote receipts, and everything still waiting to be sent. |
+| Orbit, Spaces, Saved, Network, Resilience | Public map and directory, local follows, offline reading list, relay checks. |
+| Android | Home screen widget, notifications with direct reply, app lock, launcher shortcuts, links to `endless.social`, light and dark theme, tablets, landscape and large text. |
 
-## Backend, GUN, and relay handoff
+Everything a person does goes through a queue on the phone (`core/Outbox.kt`) and is sent when a relay can be reached, also after the app was closed.
 
-These integrations are intentionally left for the server and protocol owner. Android should stay on the working Echo web flow for each row until the contract is available and verified.
+## Still only on the web
 
-| Area | What the owner needs to provide | Check before replacing the web flow |
-| --- | --- | --- |
-| Native authentication | Publish the Digital Asset Links association on `endless.social` for package `social.endless.echo.mobile` and the intended signing certificate. Use the exact callback `https://endless.social/auth/mobile/callback`. The earlier local proposal in `relay-server/native-oauth.js` and `relay-server/routes.js` is optional and has not been deployed. It advertises the callback only with `ECHO_ENABLE_COMPOSE_OAUTH=true`. Provide native session revocation and preserve the existing Capacitor callback. | Android 12+ verifies the domain. Test Google and Microsoft callback, cancellation, expired or replayed codes, and sign-out using staging accounts. The current Android session lives in memory. |
-| Identity and recovery | Define cross-client identity and device registration with the existing recovery formats and signed bindings in `identityRestoreService.ts` and `dmIdentity.ts`. Keep relay login separate from recovery of message or membership keys. | Recover a test identity and verify its public identity and device binding match across clients. |
-| Direct messages and rooms | Provide a supported authenticated transport and local key/session integration for `chatService.ts`, `chatRoomService.ts`, and group membership. The existing relay history returns encrypted envelopes and is not a replacement for the device's decryption state. | Verify web-to-Android and Android-to-web delivery, ordering, reconnect, unread/read state, group approval/removal, and key rotation without weakening existing protections. |
-| Replies and moderation | Provide a read contract for currently visible public replies with pagination and the same deletion, edit, and moderation behavior as Vue/GUN. Provide authenticated comment writes. The current count endpoint is not a reply-body endpoint. | Compare public threads across clients and verify deleted, private, encrypted, and moderated replies remain hidden. |
-| Votes and publishing | Provide supported authenticated writes or a tested compatible GUN client for posts, polls, votes, reactions, and spaces. Keep vote authorization, eligibility, deduplication, receipts, and results visibility intact. | Test publishing, retries after network failure, duplicate prevention, and receipt verification against existing web clients. |
-| Nearby and relay controls | Provide opt-in coarse location and expiration semantics, private membership sync, peer configuration, and supported relay switching. Current native Network checks the public HTTPS API. | Verify consent and disabling/wiping location, membership privacy, and correct failover with test relays. |
-| Uploads, chat media, calls, and notifications | Define the authenticated upload, encrypted attachment, signaling, and push registration contracts. | Test attachment retry/expiry, permissions, notifications, and calls on physical Android devices in foreground and background. |
-| Chain Explorer | Provide a supported public chain/receipt read path and compatible verification inputs if this screen moves to Compose. | Compare results and receipt checks against the existing Echo explorer. |
+- Group rooms, calls, private and encrypted spaces and polls, polls that need a sign-in, and moderation.
+- Deleting a published post or poll.
+- Google and Microsoft sign-in, which opens the web flow. It needs the Digital Asset Links file on `endless.social` and `ECHO_ENABLE_COMPOSE_OAUTH=true` on the relay.
 
-Changes from the earlier Vue draft handoff and relay OAuth work remain local in the repository. The Android screens do not require deploying those changes for public browsing, drafts, local chat, or offline reading.
+## Limits to know about
+
+- Echo has no push server. With the app closed, the phone looks for messages and replies about every 30 minutes, and Android may delay that further.
+- An account receives messages on one device at a time, which is how the web protocol works. The app asks before it takes over from a browser, and contacts then have to accept the new device.
+- The app does not report which posts somebody looked at, so reading in it does not raise view counts.
+
+## Code that has a twin elsewhere
+
+The files in `core/` produce the same bytes as the web client. Change both sides together.
+
+| Android | Web |
+| --- | --- |
+| `Pseudonym.kt` | `src/utils/pseudonym.ts` |
+| `core/Js.kt`, `core/Records.kt`, `core/ProofOfWork.kt` | `shared-validation/`, `src/utils/authorship.ts`, `src/services/chainService.ts` |
+| `core/Ratchet.kt` | `src/services/signalProtocol.ts`, `dmIdentity.ts`, `dmSessionEpoch.ts`, `dmReceiveState.ts` |
+| `core/Messenger.kt` | `src/services/chatService.ts`, `dmDelivery.ts` |
+| `core/Attachments.kt` | `src/services/chatMediaService.ts` |
+
+## Tests
+
+Run these from the repository root after `npm ci`:
+
+```bash
+ECHO_WEB_PEER=1 bash android/gradlew -p echo-mobile :app:testDebugUnitTest :app:lintRelease
+node echo-mobile/tools/check-records.mjs
+```
+
+With `ECHO_WEB_PEER=1` the tests exchange messages with the web client's real encryption code (`tools/dm-peer.mjs`). `check-records.mjs` passes what Android signed to the relays' own validators.
+
+`StagingTest` needs both relays on this computer and is skipped otherwise. Never point it or a test build at the live relays. Start a throwaway MySQL, then `relay-server/relay-server-enhanced.js` and, once that is connected, `gun-relay/gun-relay-enhanced.js`, with `PORT`, `MYSQL_*`, `GUN_DATA_DIR` and `CHAT_MEDIA_DIR` set to test values. Then:
+
+```bash
+export ECHO_STAGE_API=http://127.0.0.1:18080 ECHO_STAGE_GRAPH=http://127.0.0.1:18765
+bash android/gradlew -p echo-mobile :app:testDebugUnitTest
+# The minified app on an emulator, which reaches this computer as 10.0.2.2:
+bash android/gradlew -p echo-mobile :app:assembleStaging -PechoApi=http://10.0.2.2:18080 -PechoGraph=http://10.0.2.2:18765
+```

@@ -363,6 +363,7 @@ internal fun Composer(
     }
 
     if (choosingSpace) {
+        androidx.compose.runtime.LaunchedEffect(Unit) { onLoadSpaces() }
         var search by rememberSaveable { mutableStateOf("") }
         val matching = spaces.filter { it.name.contains(search, ignoreCase = true) }
         AlertDialog(

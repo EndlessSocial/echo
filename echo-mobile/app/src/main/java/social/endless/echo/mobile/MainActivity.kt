@@ -79,20 +79,18 @@ class MainActivity : ComponentActivity() {
     private var pendingDraft by mutableStateOf<IncomingPollDraft?>(null)
     private var pendingPhotos by mutableStateOf<List<Uri>>(emptyList())
     private var pendingLink by mutableStateOf<Uri?>(null)
-    private var unlocked by mutableStateOf(false)
-    private var leftAt = 0L
 
     override fun onStart() {
         super.onStart()
         // Switching apps for a moment, such as to pick a photo, should not ask again.
-        if (leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt > 60_000) unlocked = false
+        if (echo.leftAt > 0 && android.os.SystemClock.elapsedRealtime() - echo.leftAt > 60_000) echo.unlocked = false
         echo.onVisible(true)
     }
 
     override fun onStop() {
         super.onStop()
         echo.onVisible(false)
-        leftAt = android.os.SystemClock.elapsedRealtime()
+        echo.leftAt = android.os.SystemClock.elapsedRealtime()
     }
 
     override fun onCreate(savedInstanceState: Bundle?) {
@@ -150,7 +148,12 @@ class MainActivity : ComponentActivity() {
                 ),
             ) {
                 CompositionLocalProvider(LocalAutomaticMedia provides appearance.automaticMedia) {
-                    if (appearance.appLock && !unlocked) LockScreen { unlocked = true }
+                    androidx.compose.runtime.LaunchedEffect(appearance.appLock) {
+                        // Whoever turns the lock on has just proven who they are.
+                        if (!appearance.appLock) echo.unlocked = true
+                        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!appearance.appLock)
+                    }
+                    if (appearance.appLock && !echo.unlocked) LockScreen { echo.unlocked = true }
                     else EchoFeed(feed, thread, account, appearance, pendingDraft, { pendingDraft = null },
                         pendingPhotos, { pendingPhotos = emptyList() }, pendingLink) { pendingLink = null }
                 }

@@ -96,7 +96,7 @@ internal class Messenger(
             ChatMessage(f.text("id"), f.text("text"), f.long("at"), f["outgoing"] == true,
                 Delivery.entries.firstOrNull { it.name == f.text("delivery") } ?: Delivery.Waiting,
                 f.long("attempts").toInt(), f.long("triedAt"), f.text("error"), f.obj("envelope"))
-        }, fields.text("draft"), fields.long("readAt"), fields.long("readTold"), fields["identityChanged"] == true, fields["safety"] as? String,
+        }.distinctBy(ChatMessage::id), fields.text("draft"), fields.long("readAt"), fields.long("readTold"), fields["identityChanged"] == true, fields["safety"] as? String,
             fields["removed"] == true)
     }
 
@@ -310,7 +310,15 @@ internal class Messenger(
         }
         // A wrong clock on the other phone must not put a message years into the past or future.
         val now = clock()
-        val message = ChatMessage(id, text, if (sentAt in now - 30 * 86_400_000L..now) sentAt else now, false, Delivery.Delivered)
+        // The sender chooses the id. A list with the same id twice could not be shown.
+        val existing = chat.messages.firstOrNull { it.id == id }
+        if (existing != null && !existing.outgoing && existing.text == text) {
+            save(chat)
+            confirm(from, id, envelope)
+            return emptyList()
+        }
+        val rowId = if (existing == null && !id.startsWith("dm-receipt-v1:")) id else "in-" + envelope.digest(id, from, me)
+        val message = ChatMessage(rowId, text, if (sentAt in now - 30 * 86_400_000L..now) sentAt else now, false, Delivery.Delivered)
         val next = chat.copy(messages = (chat.messages + message).sortedBy(ChatMessage::at), removed = false)
         save(next)
         confirm(from, id, envelope)

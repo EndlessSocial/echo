@@ -52,6 +52,8 @@ internal object Notices {
     fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
+    fun clearAll(context: Context) = context.getSystemService(NotificationManager::class.java).cancelAll()
+
     fun clearChat(context: Context, peer: String) =
         context.getSystemService(NotificationManager::class.java).cancel("chat:$peer", 1)
 
@@ -71,7 +73,7 @@ internal object Notices {
             .apply {
                 if (replyTo == null) return@apply
                 setCategory(Notification.CATEGORY_MESSAGE)
-                val answer = Intent(context, ReplyReceiver::class.java).setData(link).putExtra("peer", replyTo)
+                val answer = Intent(context, ReplyReceiver::class.java).setData(link).putExtra("peer", replyTo).putExtra("account", context.echo.accountId)
                 // The system writes the typed text into this intent, so it has to be mutable. It names its receiver explicitly.
                 val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
                 val action = Notification.Action.Builder(null, "Reply", PendingIntent.getBroadcast(context, 0, answer, flags))
@@ -197,6 +199,8 @@ class ReplyReceiver : BroadcastReceiver() {
         val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString().orEmpty()
         val peer = intent.getStringExtra("peer") ?: return
         val services = context.echo
+        // The notification may be older than a switch to another account.
+        if (!services.messagesOn || intent.getStringExtra("account") != services.accountId) return Notices.clearChat(context, peer)
         val pending = goAsync()
         services.scope.launch {
             try {
