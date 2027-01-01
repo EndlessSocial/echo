@@ -60,6 +60,31 @@ class PrivateSpaceTest {
         assertNull(SpaceCrypto.parseInvite(link.substringBefore('#')))
     }
 
+    @Test fun theVaultKeepsKeysAndNeverOverwritesWhatItCannotRead() {
+        var file: ByteArray? = null
+        fun open() = SpaceVault({ file }) { file = it }
+        open().add(PrivateSpace("c-den", key.base64(), "Den", "d", listOf("r"), true))
+        assertTrue(open().key("c-den")!!.contentEquals(key))
+        open().remove("c-den")
+        assertNull(open().key("c-den"))
+        assertTrue("a draft for a space that was left must not go out in the open", open().isPrivate("c-den"))
+        file = "broken".toByteArray()
+        try {
+            open().add(PrivateSpace("c-x", key.base64(), "X", "", emptyList(), false))
+            org.junit.Assert.fail("Overwrote a vault")
+        } catch (_: java.security.GeneralSecurityException) {
+        }
+        assertEquals("broken", String(file!!))
+    }
+
+    @Test fun spaceLinksAreRecognised() {
+        assertEquals("c-den", SpaceCrypto.spaceFrom(SpaceCrypto.inviteLink("c-den", key)))
+        assertEquals("c-den", SpaceCrypto.spaceFrom("https://endless.social/community/c-den?x=1"))
+        assertEquals("c-den", SpaceCrypto.spaceFrom(" c-den "))
+        assertNull(SpaceCrypto.spaceFrom("https://endless.social/post/post-1"))
+        assertNull(SpaceCrypto.spaceFrom("c-den/../../users/x"))
+    }
+
     @Test fun agreesWithTheWebClient() {
         assumeTrue(System.getenv("ECHO_WEB_PEER") == "1")
         WebPeer().use { web ->

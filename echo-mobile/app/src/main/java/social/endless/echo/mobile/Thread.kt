@@ -58,6 +58,7 @@ import social.endless.echo.mobile.core.Job
 import social.endless.echo.mobile.core.JobState
 import social.endless.echo.mobile.core.NAMESPACE
 import social.endless.echo.mobile.core.SignatureState
+import social.endless.echo.mobile.core.SpaceCrypto
 import social.endless.echo.mobile.core.asFields
 import social.endless.echo.mobile.core.commentIndexSoul
 import social.endless.echo.mobile.core.commentSignature
@@ -75,6 +76,8 @@ internal data class Comment(
     val deleted: Boolean = false,
     val signature: SignatureState = SignatureState.Verified,
     val job: Job? = null,
+    /** Encrypted for the members of a private space. */
+    val sealed: Boolean = false,
 )
 
 internal data class CommentRow(val comment: Comment, val depth: Int)
@@ -99,9 +102,11 @@ internal fun arrangeComments(comments: List<Comment>): List<CommentRow> {
     return rows
 }
 
-internal fun readComment(fields: Map<String, Any?>, threadId: String): Comment? {
+internal fun readComment(stored: Map<String, Any?>, threadId: String, key: (String) -> ByteArray? = { null }): Comment? {
+    val sealed = stored["isEncrypted"] == true
+    val fields = if (!sealed) stored else SpaceCrypto.openComment(stored, key(stored.text("communityId")) ?: return null) ?: return null
     val id = fields.text("id")
-    if (id.isBlank() || fields.text("postId") != threadId || fields["isEncrypted"] == true) return null
+    if (id.isBlank() || fields.text("postId") != threadId) return null
     val deleted = fields["deleted"] == true
     val content = fields.text("content")
     if (content.isBlank() && !deleted) return null
@@ -113,7 +118,7 @@ internal fun readComment(fields: Map<String, Any?>, threadId: String): Comment? 
         id = id, parentId = fields.text("parentId").ifEmpty { null }, authorId = authorId,
         author = if (fields["authorShowRealName"] == true) fields.text("authorName") else generatePseudonym(threadId, authorId),
         content = if (deleted) "" else content, createdAt = fields.long("createdAt"),
-        edited = fields["edited"] == true, deleted = deleted, signature = signature,
+        edited = fields["edited"] == true, deleted = deleted, signature = signature, sealed = sealed,
     )
 }
 
@@ -177,7 +182,7 @@ internal class ThreadViewModel(application: Application) : AndroidViewModel(appl
         index.take(MAX_COMMENTS).map { entry ->
             async {
                 slots.withPermit { services.relays.node("$NAMESPACE/comments/" + entry.text("commentId")) }
-                    ?.let { readComment(it, id) }
+                    ?.let { readComment(it, id, services.vault.value::key) }
             }
         }.awaitAll().filterNotNull()
     }
@@ -206,7 +211,7 @@ internal fun withPending(comments: List<Comment>, jobs: List<Job>, threadId: Str
         Comment(id, job.input.text("parentId").ifEmpty { null }, me.orEmpty(),
             job.input.text("publicName").ifEmpty { generatePseudonym(threadId, me.orEmpty()) },
             if (removed) "" else edits[id]?.lastOrNull { it.kind == "edit" }?.input?.text("content") ?: job.input.text("content"),
-            job.createdAt, deleted = removed, job = job)
+            job.createdAt, deleted = removed, job = job, sealed = job.input["private"] == true)
     }
     return stored + own
 }
@@ -294,7 +299,7 @@ private fun CommentItem(
                     fun action(run: () -> Unit): () -> Unit = { menu = false; run() }
                     DropdownMenuItem(text = { Text("Reply") }, onClick = action { onReply(comment) })
                     if (mine) {
-                        DropdownMenuItem(text = { Text("Edit") }, onClick = action { onEdit(comment) })
+                        if (!comment.sealed) DropdownMenuItem(text = { Text("Edit") }, onClick = action { onEdit(comment) })
                         DropdownMenuItem(text = { Text("Delete") }, onClick = action { onDelete(comment) })
                     } else {
                         DropdownMenuItem(text = { Text("Send a message") }, onClick = action { onMessage(comment) })

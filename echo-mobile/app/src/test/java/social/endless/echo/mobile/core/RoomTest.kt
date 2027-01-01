@@ -86,6 +86,33 @@ class RoomTest {
     }
 
     @Test
+    fun comingBackNeedsTheNewestKnownMemberList() {
+        val ann = Person()
+        val bob = Person()
+        val a = ann.security.add(ann.security.create("Riders", ""), bob.security.binding)
+        val b = bob.security.adopt(null, wire(a.epoch), a.id)
+        val newer = ann.security.add(a, Person().security.binding)
+        val left = bob.security.adopt(b, wire(newer.epoch), a.id).copy(rows = emptyList(), outbox = emptyList(), key = null).stored()
+        refuses<RejectedMessage> { bob.security.adopt(left, wire(a.epoch), a.id) }
+        // The owner has not taken bob off the list yet, so the same list opens again.
+        val back = bob.security.adopt(left, wire(newer.epoch), a.id)
+        assertEquals("hi", bob.security.receive(back, wire(ann.security.say(newer, "hi").outbox.last())).rows.last().text)
+    }
+
+    @Test
+    fun theFutureIsNow() {
+        val ann = Person()
+        val bob = Person()
+        val a = ann.security.add(ann.security.create("Riders", ""), bob.security.binding)
+        val b = bob.security.adopt(null, wire(a.epoch), a.id)
+        val sent = ann.security.write(a, "from tomorrow", "N", null, System.currentTimeMillis() + 86_400_000)
+        val row = bob.security.receive(b, wire(sent.outbox.last())).rows.last()
+        assertTrue(row.at <= System.currentTimeMillis())
+        val early = RoomRow("r", "bob", "bob", "", row.at - 5_000, 1, mapOf("k" to "react", "target" to row.id, "emoji" to "👍"))
+        assertEquals(1, foldRoom(listOf(early, row), "ann").single().reactions.size)
+    }
+
+    @Test
     fun actionsFoldIntoTheTimeline() {
         fun row(id: String, sender: String, at: Long, text: String = "", vararg x: Pair<String, Any?>) = RoomRow(id, sender, sender, text, at, at, if (x.isEmpty()) null else mapOf(*x))
         val items = foldRoom(listOf(

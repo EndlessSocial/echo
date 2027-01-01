@@ -181,13 +181,18 @@ internal class Outbox(
                 finish(key, current)
             }
             "edit", "delete" -> {
-                val stored = relays.node("$NAMESPACE/comments/${job.target}") ?: throw RefusedException("This comment no longer exists.")
+                val node = relays.node("$NAMESPACE/comments/${job.target}") ?: throw RefusedException("This comment no longer exists.")
+                val sealed = node["isEncrypted"] == true
+                if (sealed && job.kind == "edit") throw RefusedException("Replies in private spaces can’t be edited, only deleted.")
+                val stored = if (!sealed) node else spaceKey(node.text("communityId"))?.let { SpaceCrypto.openComment(node, it) }
+                    ?: throw RefusedException("The key for this space is gone.")
                 // Everything signed again below comes from the relay, so it has to be this person's own words.
                 if (stored.text("id") != job.target || stored.text("authorPubkey") != key.accountId ||
-                    stored["isEncrypted"] == true || commentSignature(stored) != SignatureState.Verified) throw RefusedException("Only its author can change this comment.")
+                    commentSignature(stored) != SignatureState.Verified) throw RefusedException("Only its author can change this comment.")
                 val original = CommentFields(
                     job.target, stored.text("postId"), stored.text("communityId"), stored.text("authorId"),
-                    stored.text("authorName"), stored["authorShowRealName"] == true, stored.text("content"),
+                    // What replaces an encrypted reply is readable for everybody.
+                    if (sealed) "encrypted" else stored.text("authorName"), stored["authorShowRealName"] == true, stored.text("content"),
                     stored.text("parentId").ifEmpty { null }, stored.long("createdAt"), stored["powNonce"] as? Long,
                 )
                 val at = maxOf(clock(), stored.long("editedAt") + 1)

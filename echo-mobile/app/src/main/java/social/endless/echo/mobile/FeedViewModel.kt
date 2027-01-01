@@ -13,6 +13,7 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
@@ -54,6 +55,8 @@ internal data class FeedEntry(
     /** Counts the poll's settings hide until this person has voted. */
     val resultsAfterVoting: List<PollTally>? = null,
     val voting: Voting = Voting.None,
+    /** From a private space. Never stored or cached outside the encrypted places. */
+    val sealed: Boolean = false,
 )
 
 /** How a poll can be voted in: here, here with extra proof of work, or only on the web. */
@@ -69,6 +72,8 @@ internal data class FeedState(
     val olderThan: Long? = null,
     /** Index just past each loaded page's last entry. */
     val pageEnds: List<Int> = emptyList(),
+    /** Items of a private space that this key does not open or whose author cannot be confirmed. */
+    val unreadable: Int = 0,
 )
 
 internal data class SearchState(
@@ -87,6 +92,8 @@ internal data class Space(
     val postCount: Int = 0,
     val createdAt: Long = 0,
     val rules: List<String> = emptyList(),
+    /** End-to-end encrypted, and this account has the key. */
+    val sealed: Boolean = false,
 )
 internal data class SpacesState(
     val items: List<Space> = emptyList(),
@@ -120,6 +127,10 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
     var retryOlder by mutableStateOf(false)
         private set
     var spaces by mutableStateOf(SpacesState())
+        private set
+
+    private val services = application.echo
+    var privateSpaces by mutableStateOf<List<Space>>(emptyList())
         private set
 
     init {
@@ -183,6 +194,18 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
     var retrySpaceOlder by mutableStateOf(false)
         private set
 
+    init {
+        viewModelScope.launch {
+            services.vault.collectLatest { vault ->
+                vault.spaces.collect { spaces ->
+                    privateSpaces = spaces.map { Space(it.id, it.name, it.description, rules = it.rules, sealed = true) }
+                    // Also after switching accounts: what the key opened must not stay on screen.
+                    if (activeSpace?.sealed == true && privateSpaces.none { it.id == activeSpace?.id }) closeSpace()
+                }
+            }
+        }
+    }
+
     fun openSpace(space: Space) {
         closeSpace()
         activeSpace = space
@@ -204,9 +227,9 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         spaceFeed = previous.copy(loading = true, failed = false)
         spaceRequest = viewModelScope.launch {
             try {
-                val page = withContext(Dispatchers.IO) { fetchFeed(before, space.id) }
+                val page = withContext(Dispatchers.IO) { fetchFeed(before, space.id, services = services) }
                 val entries = if (older) previous.entries + page.entries else page.entries
-                spaceFeed = page.copy(entries = entries.distinctBy { it.key })
+                spaceFeed = page.copy(entries = entries.distinctBy { it.key }, unreadable = page.unreadable + if (older) previous.unreadable else 0)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -290,7 +313,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         .put("memberCount", space.memberCount).put("postCount", space.postCount)
         .put("createdAt", space.createdAt).put("rules", JSONArray(space.rules))
 
-    val spacesById: Map<String, Space> by derivedStateOf { spaces.items.associateBy(Space::id) }
+    val spacesById: Map<String, Space> by derivedStateOf { (spaces.items + privateSpaces).associateBy(Space::id) }
 
     var search by mutableStateOf(SearchState())
         private set
@@ -346,7 +369,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         opening = true
         openRequest = viewModelScope.launch {
             try {
-                val found = withContext(Dispatchers.IO) { fetchItem(kind, id) }
+                val found = withContext(Dispatchers.IO) { fetchItem(kind, id, services) }
                 opened = found
                 if (found == null) unlisted = "$kind:$id"
             } catch (cancelled: CancellationException) {
@@ -365,7 +388,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         opening = true
         openRequest = viewModelScope.launch {
             try {
-                val current = withContext(Dispatchers.IO) { fetchEntry(entry) }
+                val current = withContext(Dispatchers.IO) { fetchEntry(entry, services) }
                 loadedAt = System.currentTimeMillis()
                 opened = current
                 if (current == null) {
@@ -382,7 +405,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun toggleSaved(entry: FeedEntry) {
-        if (!savedLoaded || saving) return
+        if (!savedLoaded || saving || entry.sealed) return
         val next = if (saved.any { it.key == entry.key }) {
             saved.filterNot { it.key == entry.key }
         } else {

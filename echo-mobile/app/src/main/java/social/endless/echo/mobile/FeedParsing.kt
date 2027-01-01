@@ -2,19 +2,62 @@ package social.endless.echo.mobile
 
 import android.net.Uri
 import org.json.JSONArray
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
 import social.endless.echo.mobile.core.NAMESPACE
+import social.endless.echo.mobile.core.SpaceCrypto
+import social.endless.echo.mobile.core.text
 import org.json.JSONObject
 import java.util.Locale
 
 private const val FEED_PAGE_SIZE = 25
 
-internal fun fetchFeed(before: Long?, communityId: String? = null, limit: Int = FEED_PAGE_SIZE): FeedState {
+/** [services] holds the keys of private spaces. Without it, or outside them, encrypted items are left out. */
+internal suspend fun fetchFeed(before: Long?, communityId: String? = null, limit: Int = FEED_PAGE_SIZE, services: EchoServices? = null): FeedState {
     val cursor = before?.let { "&before=$it" }.orEmpty()
     val scope = communityId?.let { "&communityIds=${Uri.encode(it)}" }.orEmpty()
-    return parseFeed(relayJson("/api/feed?limit=$limit&dataVersion=$NAMESPACE$cursor$scope"), before)
+    val response = relayJson("/api/feed?limit=$limit&dataVersion=$NAMESPACE$cursor$scope")
+    val key = communityId?.let { services?.vault?.value?.key(it) }
+    if (services == null || key == null) return parseFeed(response, before)
+    val missing = unlockFeed(response, communityId, key) { services.relays.node(it) }
+    return parseFeed(response, before, sealed = true).copy(unreadable = missing)
 }
 
-internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
+/**
+ * Puts the text of a private space's items into [response]. The feed only names them; the ciphertext is in the graph.
+ * Whatever does not prove that a member wrote it stays marked as encrypted. Returns how many those are.
+ */
+internal suspend fun unlockFeed(response: JSONObject, space: String, key: ByteArray, node: suspend (String) -> Map<String, Any?>?): Int = coroutineScope {
+    val rows = response.getJSONArray("items")
+    val slots = Semaphore(6)
+    List(rows.length()) { rows.optJSONObject(it) }.filterNotNull().map { row ->
+        async {
+            val data = row.optJSONObject("data") ?: return@async 0
+            val id = data.optString("id")
+            val poll = row.optString("type") == "poll"
+            val stored = slots.withPermit { node("$NAMESPACE/" + (if (poll) "polls/" else "posts/") + id) }
+            val opened = stored?.takeIf { it.text("id") == id && it.text("communityId") == space && it["isEncrypted"] == true }?.let { fields ->
+                if (!poll) SpaceCrypto.openPost(fields, key)?.also { post ->
+                    listOf("title", "content", "authorId", "authorName", "authorShowRealName", "imageIPFS", "imageCids").forEach { data.put(it, post[it] ?: "") }
+                } else {
+                    val options = data.optJSONArray("options") ?: JSONArray()
+                    val counted = List(options.length()) { options.getJSONObject(it) }.map { mapOf("id" to it.optString("id"), "votes" to it.opt("votes")) }
+                    SpaceCrypto.openPoll(fields, counted, key)?.also { (shown, texts) ->
+                        listOf("question", "description", "authorName").forEach { data.put(it, shown.text(it)) }
+                        data.put("options", JSONArray(texts.sortedBy { it.text("id").substringAfterLast('-').toIntOrNull() }.map { JSONObject(it) }))
+                    }?.first
+                }
+            }
+            data.put("isEncrypted", opened == null)
+            if (opened == null) 1 else 0
+        }
+    }.awaitAll().sum()
+}
+
+internal fun parseFeed(response: JSONObject, before: Long? = null, sealed: Boolean = false): FeedState {
     val rows = response.getJSONArray("items")
     val entries = buildList {
         for (index in 0 until rows.length()) {
@@ -58,6 +101,7 @@ internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
                     body = body,
                     author = authorLabel(data, id),
                     authorIsPublic = data.opt("authorShowRealName") == true,
+                    sealed = sealed,
                     tags = readTags(data.opt("tags")),
                     imageCids = if (isPoll) emptyList() else readImageCids(data),
                     videoCid = if (isPoll) null else mediaCid(data.opt("videoCID")),
@@ -158,20 +202,23 @@ internal fun parseSearch(response: JSONObject): List<FeedEntry> {
 }
 
 /** Current public copy of one item, or null when the relay no longer lists it. */
-internal fun fetchEntry(entry: FeedEntry): FeedEntry? {
+internal suspend fun fetchEntry(entry: FeedEntry, services: EchoServices? = null): FeedEntry? {
     val space = entry.communityId ?: return null
     if (entry.createdAt <= 0) return null
     // The index can lag the item's own timestamp by a millisecond or more.
-    return fetchFeed(entry.createdAt + 1_000, space, limit = 10).entries.firstOrNull { it.key == entry.key }
+    return fetchFeed(entry.createdAt + 1_000, space, limit = 10, services).entries.firstOrNull { it.key == entry.key }
 }
 
 /** One item by ID, or null when it does not exist, is private, or the relay no longer lists it. */
-internal fun fetchItem(kind: String, id: String): FeedEntry? {
+internal suspend fun fetchItem(kind: String, id: String, services: EchoServices? = null): FeedEntry? {
     val data = try {
         relayJson("/api/$kind/" + Uri.encode(id))
     } catch (_: java.io.FileNotFoundException) {
         return null
     }
+    val space = data.optString("communityId")
+    if (services?.vault?.value?.key(space) != null) return fetchEntry(FeedEntry(key = "$kind:$id", id = id, kind = kind, title = "", body = "",
+        author = "", options = emptyList(), communityId = space, createdAt = data.optLong("createdAt")), services)
     val row = JSONObject().put("type", kind).put("createdAt", data.optLong("createdAt")).put("data", data)
     val found = parseFeed(JSONObject().put("items", JSONArray().put(row))).entries.firstOrNull { it.id == id } ?: return null
     // The feed leaves out what moderators removed, and the single item endpoint may not.

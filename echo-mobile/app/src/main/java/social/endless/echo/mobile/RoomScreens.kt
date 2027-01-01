@@ -253,6 +253,8 @@ internal fun RoomThread(keeper: RoomKeeper, id: String, room: Room?, modifier: M
             }
         }
         HorizontalDivider(color = colors.primary.copy(alpha = .16f))
+        if (room.unpublished) Text("The new member list hasn’t reached the relay yet. Until then, everybody on the old list can read along.",
+            Modifier.padding(horizontal = 14.dp, vertical = 6.dp), color = colors.error, style = MaterialTheme.typography.labelMedium)
         room.requests.forEach { request ->
             EchoPanel(Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp)) {
                 Column(Modifier.padding(12.dp)) {

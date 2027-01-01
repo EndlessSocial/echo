@@ -38,6 +38,7 @@ import social.endless.echo.mobile.core.Ledger
 import social.endless.echo.mobile.core.Messenger
 import social.endless.echo.mobile.core.Outbox
 import social.endless.echo.mobile.core.PhraseBook
+import social.endless.echo.mobile.core.PrivateSpace
 import social.endless.echo.mobile.core.Receipt
 import social.endless.echo.mobile.core.RecordSigner
 import social.endless.echo.mobile.core.RelayAddresses
@@ -45,6 +46,9 @@ import social.endless.echo.mobile.core.Relays
 import social.endless.echo.mobile.core.Room
 import social.endless.echo.mobile.core.RoomKeeper
 import social.endless.echo.mobile.core.RoomRow
+import social.endless.echo.mobile.core.SpaceCrypto
+import social.endless.echo.mobile.core.SpaceVault
+import social.endless.echo.mobile.core.base64
 import social.endless.echo.mobile.core.hex
 import social.endless.echo.mobile.core.long
 import social.endless.echo.mobile.core.randomBytes
@@ -147,8 +151,17 @@ internal class EchoServices(private val app: Application) {
     private val deviceId: String = preferences.getString("device", null)
         ?: randomBytes(32).hex().also { preferences.edit().putString("device", it).apply() }
 
+    private val vaultState = MutableStateFlow(openVault(accountId))
+    /** Keys of this account's private spaces. */
+    val vault: StateFlow<SpaceVault> = vaultState
+
+    private fun openVault(account: String?): SpaceVault {
+        val file = account?.let { SealedFile(app, "spaces-${it.take(16)}.json", "echo-mobile-spaces-v1") }
+        return SpaceVault({ file?.read() }) { checkNotNull(file).write(it) }
+    }
+
     val ledger = Ledger(JsonFile(File(private, "votes-v1.json")))
-    val outbox = Outbox(relays, ledger, JsonFile(File(private, "outbox-v1.json")), photos, deviceId, ::signer)
+    val outbox = Outbox(relays, ledger, JsonFile(File(private, "outbox-v1.json")), photos, deviceId, ::signer, spaceKey = { vaultState.value.key(it) })
     val watch = ReplyWatch(app, this, JsonFile(File(private, "watch-v1.json")))
 
     private val profileFile = JsonFile(File(private, "profile-v1.json"))
@@ -321,6 +334,7 @@ internal class EchoServices(private val app: Application) {
         if (accountUnreadable) throw GeneralSecurityException("Restore your account with its recovery phrase first")
         return AccountKey.generate().also {
             sealedKey.write(it.privateKey)
+            vaultState.value = openVault(it.publicKey)
             accountState.value = it
         }
     }
@@ -343,6 +357,7 @@ internal class EchoServices(private val app: Application) {
         preferences.edit().remove("room-name").apply()
         preferences.edit().putBoolean("messages-on", false).apply()
         Notices.clearAll(app)
+        vaultState.value = openVault(next.publicKey)
         accountState.value = next
         scope.launch { loadProfile() }
         return true
@@ -393,18 +408,19 @@ internal class EchoServices(private val app: Application) {
 
     fun publishPost(space: String, title: String, content: String, tags: List<String>, photoNames: List<String>): Job =
         submit("post", mapOf("communityId" to space, "title" to title, "content" to content, "tags" to tags,
-            "photos" to photoNames, "publicName" to publicName()))
+            "photos" to photoNames, "publicName" to publicName(), "private" to vaultState.value.isPrivate(space)))
 
     fun publishPoll(
         space: String, question: String, description: String, options: List<String>, durationMillis: Long,
         multiple: Boolean, resultsFirst: Boolean,
     ): Job = submit("poll", mapOf("communityId" to space, "question" to question, "description" to description,
         "options" to options, "duration" to durationMillis, "multiple" to multiple, "resultsFirst" to resultsFirst,
-        "publicName" to publicName()))
+        "publicName" to publicName(), "private" to vaultState.value.isPrivate(space)))
 
     fun comment(target: FeedEntry, content: String, parentId: String?): Job =
         submit("comment", mapOf("target" to target.id, "title" to target.title, "communityId" to target.communityId.orEmpty(),
-            "content" to content, "parentId" to parentId, "publicName" to publicName()))
+            "content" to content, "parentId" to parentId, "publicName" to publicName(),
+            "private" to (target.sealed || vaultState.value.isPrivate(target.communityId.orEmpty()))))
 
     fun editComment(id: String, content: String): Job = submit("edit", mapOf("target" to id, "content" to content))
     fun deleteComment(id: String): Job = submit("delete", mapOf("target" to id))
@@ -435,6 +451,47 @@ internal class EchoServices(private val app: Application) {
     fun createSpace(name: String, displayName: String, description: String, rules: List<String>, category: String): Job =
         submit("space", mapOf("name" to name, "displayName" to displayName, "description" to description,
             "rules" to rules, "category" to category))
+
+    /** The key is stored before anything is sent: without it nobody could ever read the space. */
+    suspend fun createPrivateSpace(displayName: String, description: String, rules: List<String>, category: String, password: String): Job =
+        withContext(Dispatchers.Default) {
+            requireAccount()
+            // The address is public, so it says nothing about the space.
+            val name = "private-" + randomBytes(8).hex()
+            val id = "c-$name"
+            val key = if (password.isBlank()) randomBytes(32) else SpaceCrypto.passwordKey(password, id)
+            vaultState.value.add(PrivateSpace(id, key.base64(), displayName, description, rules, password.isNotBlank()))
+            submit("space", mapOf("name" to name, "displayName" to displayName, "description" to description,
+                "rules" to rules, "category" to category, "private" to true, "password" to password.isNotBlank()))
+        }
+
+    /** Returns what went wrong, or null. */
+    suspend fun joinPrivateSpace(link: String, password: String): String? = withContext(Dispatchers.Default) {
+        val id = SpaceCrypto.spaceFrom(link) ?: return@withContext "This isn’t a link to a space."
+        val invited = SpaceCrypto.parseInvite(link)?.second
+        if (invited == null && password.trim().length < SpaceCrypto.MIN_PASSWORD) {
+            return@withContext "The password has at least ${SpaceCrypto.MIN_PASSWORD} characters."
+        }
+        try {
+            requireAccount()
+            val node = relays.node("v5/communities/$id") ?: return@withContext "The relay doesn’t have this space."
+            if (node["isEncrypted"] != true) return@withContext "This space isn’t private. You can find it in the directory."
+            val key = invited ?: SpaceCrypto.passwordKey(password, id)
+            val space = SpaceCrypto.openSpace(node + ("id" to id), key, byPassword = invited == null)
+                ?: return@withContext if (invited == null) "That password is wrong." else "This invite doesn’t open the space."
+            vaultState.value.add(space)
+            null
+        } catch (_: java.security.GeneralSecurityException) {
+            "This phone can’t open your account or its space keys."
+        } catch (_: java.io.IOException) {
+            "Couldn’t reach the relay. Try again."
+        }
+    }
+
+    fun leavePrivateSpace(id: String) {
+        vaultState.value.remove(id)
+        app.getSharedPreferences("post-draft", 0).let { if (it.getString("space", "") == id) it.edit().remove("space").remove("space-name").apply() }
+    }
 
     fun saveProfile(profile: EchoProfile) {
         val id = requireAccount().publicKey

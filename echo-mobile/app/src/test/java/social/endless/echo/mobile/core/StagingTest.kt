@@ -31,12 +31,12 @@ class StagingTest {
         assumeTrue(api.startsWith("http://127.0.0.1:") && graph.startsWith("http://127.0.0.1:"))
     }
 
-    private inner class Person(name: String, relays: Relays = this@StagingTest.relays) {
+    private inner class Person(name: String, relays: Relays = this@StagingTest.relays, spaceKey: (String) -> ByteArray? = { null }) {
         val dir: File = folder.newFolder(name)
         val key = AccountKey.generate()
         val signer = RecordSigner(key)
         val ledger = Ledger(JsonFile(File(dir, "chain.json")))
-        val outbox = Outbox(relays, ledger, JsonFile(File(dir, "outbox.json")), dir, "device-" + randomId(), { signer })
+        val outbox = Outbox(relays, ledger, JsonFile(File(dir, "outbox.json")), dir, "device-" + randomId(), { signer }, spaceKey = spaceKey)
 
         suspend fun send(kind: String, input: Map<String, Any?>): Job {
             val id = outbox.add(kind, input).id
@@ -62,6 +62,57 @@ class StagingTest {
         val name = "stage-" + randomId()
         person.sent("space", mapOf("name" to name, "displayName" to "Stage $name", "description" to "Local", "rules" to listOf("Be kind")))
         return "c-$name"
+    }
+
+    @Test
+    fun privateSpacesStayPrivate() = runBlocking {
+        val name = "private-" + randomBytes(8).hex()
+        val id = "c-$name"
+        val secret = randomBytes(32)
+        val ann = Person("ann-den", spaceKey = { if (it == id) secret else null })
+        ann.sent("space", mapOf("name" to name, "displayName" to "SECRET den", "description" to "SECRET", "rules" to emptyList<String>(), "private" to true))
+        val joined = SpaceCrypto.openSpace(relays.node("$NAMESPACE/communities/$id")!!, secret, false)!!
+        assertEquals("SECRET den", joined.name)
+        val post = ann.sent("post", mapOf("communityId" to id, "title" to "SECRET title", "content" to "SECRET body", "private" to true)).recordId
+        val poll = ann.sent("poll", mapOf("communityId" to id, "question" to "SECRET question", "options" to listOf("SECRET a", "SECRET b"),
+            "duration" to 3_600_000L, "private" to true)).recordId
+        val reply = ann.sent("comment", mapOf("target" to post, "communityId" to id, "content" to "SECRET reply", "publicName" to "SECRET Ann", "private" to true)).recordId
+        ann.sent("vote", ann.vote(poll, id, 1))
+
+        val raw = Js.stringify(relays.get("/api/feed?limit=25&dataVersion=v5&communityIds=$id").body)
+        assertTrue(raw.contains(post) && raw.contains(poll))
+        val stored = listOf("posts/$post", "polls/$poll", "comments/$reply").map { relays.node("$NAMESPACE/$it")!! }
+        assertFalse((raw + stored).contains("SECRET"))
+
+        suspend fun read(key: ByteArray): social.endless.echo.mobile.FeedState {
+            val page = org.json.JSONObject(raw)
+            val missing = social.endless.echo.mobile.unlockFeed(page, id, key) { relays.node(it) }
+            return social.endless.echo.mobile.parseFeed(page, sealed = true).copy(unreadable = missing)
+        }
+        val mine = read(secret).entries.associateBy { it.id }
+        assertEquals("SECRET body", mine.getValue(post).body)
+        assertEquals("SECRET question", mine.getValue(poll).title)
+        assertEquals(listOf("SECRET a", "SECRET b"), mine.getValue(poll).options)
+        assertEquals(listOf(0L, 1L), mine.getValue(poll).resultsAfterVoting!!.map { it.votes })
+        val stranger = read(randomBytes(32))
+        assertTrue(stranger.entries.isEmpty())
+        assertEquals(2, stranger.unreadable)
+
+        val seen = social.endless.echo.mobile.readComment(stored[2], post) { if (it == id) secret else null }!!
+        assertEquals("SECRET reply", seen.content)
+        assertNull(social.endless.echo.mobile.readComment(stored[2], post))
+        ann.sent("delete", mapOf("target" to reply))
+        val gone = relays.node("$NAMESPACE/comments/$reply")!!
+        assertEquals(true, gone["deleted"])
+        assertFalse(gone.toString().contains("SECRET"))
+
+        // Without the key nothing may leave in the open, whether the app still knows that the space is private or not.
+        val bob = Person("bob-den")
+        listOf(true, false).forEach { known ->
+            val refused = bob.send("post", mapOf("communityId" to id, "title" to "PLAIN", "content" to "x", "private" to known))
+            assertEquals(JobState.Failed, refused.state)
+        }
+        assertFalse(Js.stringify(relays.get("/api/feed?limit=26&dataVersion=v5&communityIds=$id").body).contains("PLAIN"))
     }
 
     @Test
@@ -202,7 +253,7 @@ class StagingTest {
     @Test
     fun roomsWorkWithTheirOwnerOffline() = runBlocking {
         val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
-        fun keeper(key: AccountKey, dir: File): RoomKeeper {
+        fun keeper(key: AccountKey, dir: File, relays: Relays = this@StagingTest.relays): RoomKeeper {
             val store = EncryptedStore(dir, ByteArray(32) { 7 })
             return RoomKeeper(relays, OwnIdentity(store, key), store, scope)
         }
@@ -252,7 +303,14 @@ class StagingTest {
             until("bob hears at once") { bob.rooms.value[id]!!.items.any { it.text == "Live" } }
             bob.stop()
             back.stop()
-            back.leave(id)
+            // Closing without a connection must still reach everybody later, even though the room is gone here.
+            val offline = keeper(annKey, annDir, Relays(RelayAddresses("http://127.0.0.1:1", "http://127.0.0.1:1")))
+            offline.leave(id)
+            assertTrue(offline.rooms.value.isEmpty() && offline.unsent)
+            val again = keeper(annKey, annDir)
+            assertTrue(again.unsent)
+            again.poll()
+            assertFalse(again.unsent)
             eventually("closed", listOf(bob), id) { !bob.rooms.value[id]!!.member }
         } finally {
             scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()

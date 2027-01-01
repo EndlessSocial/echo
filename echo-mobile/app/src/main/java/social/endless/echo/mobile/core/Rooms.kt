@@ -167,7 +167,7 @@ internal data class RoomState(
     }
 }
 
-internal class RoomSecurity(private val own: OwnIdentity) {
+internal class RoomSecurity(private val own: OwnIdentity, private val clock: () -> Long = System::currentTimeMillis) {
     val binding: Fields get() = own.bundle.binding
     private val self get() = memberOf(binding)
 
@@ -229,7 +229,8 @@ internal class RoomSecurity(private val own: OwnIdentity) {
             require(number >= known, "An old member list was replayed")
             if (number == known) {
                 require(epochHash(epoch) == epochHash(before.epoch), "Two member lists for one step")
-                return before
+                // After leaving, the list is still known but its key is not. Coming back opens it again.
+                if (before.key != null || epoch.list("members").none { memberOf(it) == self }) return before
             }
             require(number != known + 1 || epoch["previous"] == epochHash(before.epoch), "A member list does not follow the last one")
         } else require(!sameBinding(epoch.obj("owner").orEmpty(), binding), "The keys of this room are gone")
@@ -242,7 +243,8 @@ internal class RoomSecurity(private val own: OwnIdentity) {
         require(canonicalBase64(key).size == 32 && sha256Hex(key) == epoch["keyCommitment"], "Wrong room key")
         val info = exact(parseRecord(unlock(canonicalBase64(key), epoch.obj("metadata").orEmpty(), metadataContext(epoch))), "name", "description")
         require(info.text("name").length <= 256 && info.text("description").length <= 4096, "Invalid room name")
-        return next.copy(epoch = epoch, key = key, name = info.text("name"), description = info.text("description"), senders = emptyMap(), previous = last(before))
+        return next.copy(epoch = epoch, key = key, name = info.text("name"), description = info.text("description"),
+            senders = if (before != null && epochHash(before.epoch) == epochHash(epoch)) before.senders else emptyMap(), previous = last(before))
     }
 
     private fun key(state: RoomState): ByteArray = canonicalBase64(state.key?.takeIf { isMember(state) } ?: throw RejectedMessage("You are no longer in this room"))
@@ -281,7 +283,8 @@ internal class RoomSecurity(private val own: OwnIdentity) {
         require(h["version"] == 1L && h["roomId"] == state.id && h["membershipEpoch"] == state.epoch["membershipEpoch"] && h["keyEpoch"] == state.epoch["keyEpoch"] &&
             h["epochHash"] == epochHash(state.epoch) && uuidPattern.matches(h.text("messageId")), "The message belongs to an older member list")
         val sequence = h["sequence"].positive()
-        val at = h["timestamp"].positive()
+        // A message from the future would stay the newest forever, and hide that later ones are unread.
+        val at = minOf(h["timestamp"].positive(), clock())
         val member = state.members.firstOrNull { it["accountId"] == h["senderAccount"] && it["deviceId"] == h["senderDevice"] } ?: throw RejectedMessage("Not a member")
         require(P256.verify(member.text("ikSignPub"), authorshipText(envelope).toByteArray(), envelope.text("signature")), "The sender did not sign this")
         val publication = envelope["publication"] as? Long ?: -1
@@ -368,7 +371,10 @@ internal fun foldRoom(rows: List<RoomRow>, me: String): List<RoomItem> {
         val votes = LinkedHashMap<String, List<Int>>()
     }
     val drafts = LinkedHashMap<String, Draft>()
-    rows.sortedWith(compareBy(RoomRow::at, RoomRow::sequence, RoomRow::id)).forEach { row ->
+    val (content, actions) = rows.sortedWith(compareBy(RoomRow::at, RoomRow::sequence, RoomRow::id))
+        .partition { it.extra == null || it.extra["k"] == "msg" || it.extra["k"] == "poll" }
+    // Clocks differ, so a reaction can carry an earlier time than what it belongs to.
+    (content + actions).forEach { row ->
         val x = row.extra
         if (x == null || x["k"] == "msg" || x["k"] == "poll") {
             drafts[row.id] = Draft(row)

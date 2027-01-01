@@ -39,6 +39,7 @@
                 <data android:pathPrefix="/community/" />
                 <data android:pathPrefix="/user/" />
                 <data android:pathPrefix="/join/chatroom/" />
+                <data android:pathPrefix="/join/community/" />
             </intent-filter>
             <intent-filter android:autoVerify="true">
                 <action android:name="android.intent.action.VIEW" />

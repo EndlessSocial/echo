@@ -365,6 +365,14 @@ private fun EchoFeed(
         }
     }
 
+    var joining by remember { mutableStateOf<String?>(null) }
+    joining?.let { start ->
+        JoinPrivateSpace(start, onJoined = { id ->
+            joining = null
+            feed.spacesById[id]?.let(feed::openSpace)
+        }, onClose = { joining = null })
+    }
+
     fun openItem(kind: String, id: String) {
         screenStack = arrayListOf()
         selected = null
@@ -396,6 +404,12 @@ private fun EchoFeed(
                 closeDetail()
                 tab = EchoTab.Messages
                 chatWith = RoomKeeper.roomFrom(path[2])
+            }
+            path.firstOrNull() == "join" && id == "community" -> {
+                screenStack = arrayListOf()
+                closeDetail()
+                tab = EchoTab.Spaces
+                joining = link.toString()
             }
             path.firstOrNull() in listOf("user", "chat") && accountFrom(id) != null -> {
                 screenStack = arrayListOf()
@@ -690,7 +704,7 @@ private fun EchoFeed(
             screen == EchoScreen.Drafts -> key(draftRevision) {
                 Composer(
                     modifier = content,
-                    spaces = feed.spaces.items,
+                    spaces = feed.privateSpaces + feed.spaces.items,
                     onLoadSpaces = { feed.loadSpaces(refresh = true) },
                     onOpenWeb = ::openWeb,
                     onCreateSpace = { openScreen(EchoScreen.CreateSpace) },
@@ -742,7 +756,7 @@ private fun EchoFeed(
                             if (detail.kind == "poll" && detail.voting == Voting.Web && receipt == null &&
                                 (detail.expiresAt <= 0 || detail.expiresAt > System.currentTimeMillis())
                             ) EchoButton(onClick = { openWeb(link) }) { Text("Vote on the web") }
-                            EchoOutlinedButton(
+                            if (!detail.sealed) EchoOutlinedButton(
                                 onClick = { feed.toggleSaved(detail) },
                                 enabled = feed.savedLoaded && !feed.saving,
                             ) { Text(if (isSaved) "Saved ✓" else "Save") }
@@ -757,7 +771,9 @@ private fun EchoFeed(
                         if (feed.saveError) EchoNotice("The device couldn’t store your changes.")
                     }
                     threadItems(
-                        arrangeComments(withPending(thread.comments, jobs, detail.id, me, thread.loadedAt).filter { it.authorId !in appearance.hidden }),
+                        arrangeComments(withPending(thread.comments, jobs, detail.id, me, thread.loadedAt)
+                            // Anybody can write to the relay, but only members can encrypt for a private space.
+                            .filter { it.authorId !in appearance.hidden && (!detail.sealed || it.sealed || it.deleted) }),
                         thread, detail.authorId, me, reactions,
                         onReply = { replyMode = ReplyMode.To(it) },
                         onEdit = { replyMode = ReplyMode.Edit(it); replyText = it.content },
@@ -810,7 +826,7 @@ private fun EchoFeed(
                     item {
                         Column(Modifier.padding(horizontal = 12.dp)) {
                         if (space.description.isNotBlank()) Text(space.description)
-                        Text(
+                        if (!space.sealed) Text(
                             spaceCount(space.memberCount, "member") + " · " + spaceCount(space.postCount, "post"),
                             Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.labelMedium,
@@ -819,7 +835,12 @@ private fun EchoFeed(
                             Text("Space rules", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
                             space.rules.take(10).forEach { rule -> Text("• " + rule) }
                         }
-                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (space.sealed) PrivateSpaceActions(space, onPost = {
+                            context.getSharedPreferences("post-draft", 0).edit().putString("space", space.id).putString("space-name", space.name).apply()
+                            draftRevision++
+                            openScreen(EchoScreen.Drafts)
+                        }, onLeft = feed::closeSpace)
+                        else Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val following = space.id in feed.followedSpaceIds
                             if (following) EchoOutlinedButton(onClick = { feed.toggleFollowSpace(space) }) { Text("Following ✓") }
                             else EchoButton(onClick = { feed.toggleFollowSpace(space) }) { Text("Follow") }
@@ -831,7 +852,7 @@ private fun EchoFeed(
                     if (page.failed && !feed.retrySpaceOlder) item {
                         EchoNotice("Couldn’t reach this space’s feed.", "Retry") { feed.loadSpaceFeed() }
                     } else if (page.entries.isEmpty() && !page.loading) {
-                        item { EchoNotice("No public posts or polls in this space.") }
+                        item { EchoNotice(if (space.sealed) "Nothing here yet." else "No public posts or polls in this space.") }
                     }
                     val visible = page.entries.filter(::matchesFilters)
                     if (filterCount > 0 && visible.isEmpty() && page.entries.isNotEmpty()) {
@@ -839,6 +860,9 @@ private fun EchoFeed(
                     }
                     items(visible, key = { it.key }, contentType = { it.kind }) { entry ->
                         FeedCard(seen(entry), reaction = reactions[entry.id], onReact = { value -> act { services.react(entry.id, "post", value) } }, onOpenWeb = ::openWeb) { select(entry) }
+                    }
+                    if (page.unreadable > 0) item(key = "unreadable") {
+                        EchoNotice(plural(page.unreadable.toLong(), "item") + " left out, because this key doesn’t open it or its author couldn’t be confirmed.")
                     }
                     if (page.olderThan != null && page.entries.isNotEmpty()) item(key = "older") {
                         OlderItems(page, automatic = filterCount == 0) { feed.loadSpaceFeed(older = true) }
@@ -995,6 +1019,9 @@ private fun EchoFeed(
                     modifier = content,
                     followedIds = feed.followedSpaceIds,
                     onToggleFollow = feed::toggleFollowSpace,
+                    privateSpaces = feed.privateSpaces,
+                    onJoinPrivate = { joining = "" },
+                    onCreate = { openScreen(EchoScreen.CreateSpace) },
                 )
             }
             tab == EchoTab.Orbit -> MobileOrbit(

@@ -71,6 +71,19 @@ internal object SpaceCrypto {
         null
     }
 
+    /** Id of the space an invite, a link to the space or a bare id names. */
+    fun spaceFrom(text: String): String? = (parseInvite(text)?.first
+        ?: Regex("/(?:join/)?community/([^/?#]+)").find(text)?.groupValues?.get(1)?.let { runCatching { java.net.URLDecoder.decode(it, "UTF-8") }.getOrNull() }
+        ?: text.trim()).takeIf { Regex("c-[\\w-]{1,125}").matches(it) }
+
+    /** The space as its members see it, or null for a wrong key. */
+    fun openSpace(fields: Map<String, Any?>, key: ByteArray, byPassword: Boolean): PrivateSpace? {
+        val meta = decrypt(key, fields.text("encryptedMeta"))?.let { runCatching { Js.parseObject(it) }.getOrNull() } ?: return null
+        val name = (meta["displayName"] as? String)?.ifBlank { null } ?: meta["name"] as? String ?: return null
+        return PrivateSpace(fields.text("id"), key.base64(), name.take(100), meta.text("description").take(5_000),
+            (meta["rules"] as? List<*>).orEmpty().filterIsInstance<String>().take(50), byPassword)
+    }
+
     // ── Writing ──
 
     /** [record] as signed by [RecordSigner.post], with everything readable moved into the ciphertext. */
@@ -93,6 +106,9 @@ internal object SpaceCrypto {
         fields["isEncrypted"] = true
         fields["encryptedContent"] = encrypted
         fields["authTag"] = tag
+        // Relays check the proof of work against the author they can see.
+        fields["powNonce"] = ProofOfWork.solve(
+            ProofOfWork.contentPrefix("post", record.id, clear["createdAt"] as Long, "encrypted"), ProofOfWork.CONTENT_BITS)
         val souls = listOf("$NAMESPACE/posts/${record.id}", "$NAMESPACE/communities/${clear["communityId"]}/posts/${record.id}")
         return SignedRecord(record.id, fields, souls.map { graphOf(it, fields) },
             souls.associateWith { mapOf("encryptedContent" to encrypted, "authTag" to tag) })
@@ -176,7 +192,7 @@ internal object SpaceCrypto {
             "allowMultipleChoices" to (poll["allowMultipleChoices"] == true),
             "showResultsBeforeVoting" to (poll["showResultsBeforeVoting"] == true), "requireLogin" to (poll["requireLogin"] == true),
             "options" to texts.entries.sortedBy { it.key }.map { mapOf("id" to it.key, "text" to it.value) },
-            "voteTrustPolicy" to null,
+            "voteTrustPolicy" to (fields["voteTrustPolicy"] as? String)?.let { text -> runCatching { Js.parseObject(text) }.getOrNull() },
         ))
         if (poll.text("authorId") != poll.text("authorPubkey") ||
             !verifyText(binding, poll.text("bindingSignature"), poll.text("authorPubkey"))) return null
@@ -188,4 +204,54 @@ internal object SpaceCrypto {
         val comment = fields + (opened(fields, key) ?: return null).filterKeys { it in listOf("content", "authorId", "authorName") }
         return comment.takeIf { tagged(fields, key, comment.text("authorId")) && commentSignature(comment) == SignatureState.Verified }
     }
+}
+
+internal data class PrivateSpace(
+    val id: String, val key: String, val name: String, val description: String, val rules: List<String>, val byPassword: Boolean,
+) {
+    val secret: ByteArray get() = Base64.getDecoder().decode(key)
+}
+
+/**
+ * Keys of the private spaces one account is in. [read] and [write] keep them encrypted on this phone.
+ * A key that is lost here is lost, so a vault that cannot be read is never written over.
+ */
+internal class SpaceVault(read: () -> ByteArray?, private val write: (ByteArray) -> Unit) {
+    private var left: Set<String> = emptySet()
+    var broken = false
+        private set
+    private val state = kotlinx.coroutines.flow.MutableStateFlow<List<PrivateSpace>>(emptyList())
+    val spaces: kotlinx.coroutines.flow.StateFlow<List<PrivateSpace>> = state
+
+    init {
+        try {
+            read()?.let { Js.parseObject(String(it, Charsets.UTF_8)) }?.let { stored ->
+                left = (stored["left"] as? List<*>).orEmpty().filterIsInstance<String>().toSet()
+                state.value = (stored["spaces"] as? List<*>).orEmpty().mapNotNull { it.asFields() }.map { f ->
+                    PrivateSpace(f.text("id"), f.text("key"), f.text("name"), f.text("description"),
+                        (f["rules"] as? List<*>).orEmpty().filterIsInstance<String>(), f["byPassword"] == true)
+                }
+            }
+        } catch (_: Exception) {
+            broken = true
+        }
+    }
+
+    fun key(id: String): ByteArray? = state.value.firstOrNull { it.id == id }?.secret
+
+    /** Also true after leaving, so that a draft for a private space never goes out in the open. */
+    fun isPrivate(id: String) = id in left || state.value.any { it.id == id }
+
+    @Synchronized
+    private fun save(spaces: List<PrivateSpace>, gone: Set<String>) {
+        if (broken) throw java.security.GeneralSecurityException("The space keys on this phone cannot be read")
+        write(Js.stringify(mapOf("left" to gone.toList(), "spaces" to spaces.map {
+            mapOf("id" to it.id, "key" to it.key, "name" to it.name, "description" to it.description, "rules" to it.rules, "byPassword" to it.byPassword)
+        })).toByteArray(Charsets.UTF_8))
+        left = gone
+        state.value = spaces
+    }
+
+    fun add(space: PrivateSpace) = save(state.value.filterNot { it.id == space.id } + space, left - space.id)
+    fun remove(id: String) = save(state.value.filterNot { it.id == id }, left + id)
 }

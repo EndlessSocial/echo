@@ -34,6 +34,8 @@ internal data class Room(
     val skipped: Set<String> = emptySet(),
     val owner: Boolean = false,
     val member: Boolean = false,
+    /** The newest member list has not reached the relay yet, so others still use the old one. */
+    val unpublished: Boolean = false,
     val items: List<RoomItem> = emptyList(),
 ) {
     val name get() = state?.name?.ifBlank { null } ?: "Room"
@@ -44,11 +46,17 @@ internal class RoomKeeper(
     private val relays: Relays, private val own: OwnIdentity, private val store: OwnIdentity.Store, private val scope: CoroutineScope,
     private val clock: () -> Long = System::currentTimeMillis,
 ) {
-    private val security = RoomSecurity(own)
+    private val security = RoomSecurity(own, clock)
     private val me = security.binding.text("accountId")
     private val self = memberOf(security.binding)
     private val lock = Mutex()
     private val syncing = Mutex()
+    private val publishing = Mutex()
+    /**
+     * Member lists this phone signed and the relay has not confirmed, by room. Until one arrives, somebody who was
+     * removed still gets everything, so it is kept here even when the room itself is gone from this phone.
+     */
+    @Volatile private var epochs: Map<String, Fields> = store.read("room-epochs").orEmpty().mapNotNull { (id, epoch) -> epoch.asFields()?.let { id to it } }.toMap()
     private val roomState = MutableStateFlow(load())
     val rooms: StateFlow<Map<String, Room>> = roomState
     private val arrivals = MutableSharedFlow<Pair<Room, RoomRow>>(extraBufferCapacity = 32)
@@ -63,13 +71,17 @@ internal class RoomKeeper(
     private fun soul(room: String, vararg rest: String) = (listOf(NAMESPACE, "chatrooms", room) + rest).joinToString("/")
 
     private fun load(): Map<String, Room> = (store.read("rooms")?.get("ids") as? List<*>).orEmpty().filterIsInstance<String>().mapNotNull { id ->
-        val f = store.read("room-$id") ?: return@mapNotNull null
-        @Suppress("UNCHECKED_CAST")
-        id to view(Room(id, f.obj("state")?.let(RoomState::from), f.long("readAt"), declined = f.obj("declined").orEmpty() as Map<String, Long>,
-            skipped = (f["skipped"] as? List<*>).orEmpty().filterIsInstance<String>().toSet()))
+        stored(id)?.let { id to view(it) }
     }.toMap()
 
-    private fun view(room: Room) = room.copy(owner = room.state?.let(security::isOwner) == true, member = room.state?.let(security::isMember) == true,
+    private fun stored(id: String): Room? {
+        val f = store.read("room-$id") ?: return null
+        @Suppress("UNCHECKED_CAST")
+        return Room(id, f.obj("state")?.let(RoomState::from), f.long("readAt"), declined = f.obj("declined").orEmpty() as Map<String, Long>,
+            skipped = (f["skipped"] as? List<*>).orEmpty().filterIsInstance<String>().toSet())
+    }
+
+    private fun view(room: Room) = room.copy(unpublished = room.id in epochs, owner = room.state?.let(security::isOwner) == true, member = room.state?.let(security::isMember) == true,
         items = room.state?.let { foldRoom(it.rows, me) }.orEmpty())
 
     private fun save(room: Room): Room {
@@ -81,7 +93,8 @@ internal class RoomKeeper(
     }
 
     private suspend fun change(id: String, action: (Room) -> Room): Room = withContext(Dispatchers.Default) {
-        lock.withLock { save(action(roomState.value[id] ?: Room(id, null))) }
+        // A room that was left keeps its last member list, so that an older one is refused when coming back.
+        lock.withLock { save(action(roomState.value[id] ?: stored(id) ?: Room(id, null))) }
     }
 
     fun start() {
@@ -89,6 +102,7 @@ internal class RoomKeeper(
         task = scope.launch(Dispatchers.Default) {
             while (isActive) {
                 changed += roomState.value.keys
+                publishEpochs()
                 // The relay announces changes. Looking at everything once a minute covers what got lost.
                 withTimeoutOrNull(60_000) {
                     while (true) {
@@ -111,6 +125,7 @@ internal class RoomKeeper(
 
     suspend fun poll() {
         if (task?.isActive == true) return
+        publishEpochs()
         roomState.value.keys.forEach { syncQuietly(it) }
         if (task?.isActive != true) graph.close()
     }
@@ -138,8 +153,15 @@ internal class RoomKeeper(
                 val after = change(id) { it.copy(state = security.adopt(it.state, parsed, id)) }
                 if (after.member) messages(id)
             }
-        } else requests(id)
-        flush(id)
+        } else {
+            // Everybody can write to the relay, so an old member list may have been put back.
+            val state = roomState.value[id]?.state
+            if (state != null && id !in epochs && graph.node(soul(id))?.get("epoch") != Js.stringify(state.epoch)) queueEpoch(state)
+            publishEpochs()
+            requests(id)
+        }
+        // Messages are written for the newest member list, which nobody knows before it has arrived.
+        if (id !in epochs) flush(id)
     }
 
     private suspend fun children(node: String): Set<String> = graph.node(node)?.keys.orEmpty() - "_"
@@ -176,7 +198,34 @@ internal class RoomKeeper(
         }
     }
 
-    private suspend fun publishEpoch(state: RoomState) = relays.put(listOf(graphOf(soul(state.id), mapOf("epoch" to Js.stringify(state.epoch)))))
+    private suspend fun setEpochs(change: (Map<String, Fields>) -> Map<String, Fields>) = lock.withLock {
+        val next = change(epochs)
+        store.write("room-epochs", next)
+        epochs = next
+        roomState.value = roomState.value.mapValues { (id, room) -> room.copy(unpublished = id in next) }
+    }
+
+    private suspend fun queueEpoch(state: RoomState) = setEpochs { now ->
+        if ((now[state.id]?.long("membershipEpoch") ?: 0) > state.epoch.long("membershipEpoch")) now else now + (state.id to state.epoch)
+    }
+
+    /** Sends the member lists that are waiting. What does not arrive now is tried again later. */
+    private suspend fun publishEpochs() = publishing.withLock {
+        epochs.forEach { (id, epoch) ->
+            val fields = mapOf("epoch" to Js.stringify(epoch))
+            try {
+                relays.put(listOf(graphOf(soul(id), fields)))
+                if (relays.holds(mapOf(soul(id) to fields))) setEpochs { now -> if (now[id]?.let(::epochHash) == epochHash(epoch)) now - id else now }
+            } catch (_: IOException) {
+                // Stays in the queue.
+            }
+        }
+    }
+
+    private suspend fun publishEpoch(state: RoomState) {
+        queueEpoch(state)
+        publishEpochs()
+    }
 
     private suspend fun flush(id: String) {
         val state = roomState.value[id]?.state ?: return
@@ -286,8 +335,11 @@ internal class RoomKeeper(
     /** Closes the room for everybody when its owner leaves. */
     suspend fun leave(id: String) {
         val room = roomState.value[id] ?: return
-        val state = room.state
-        if (state != null && room.owner && state.members.isNotEmpty()) publishEpoch(checkNotNull(change(id) { it.copy(state = security.close(state)) }.state))
+        var state = room.state
+        if (state != null && room.owner && state.members.isNotEmpty()) {
+            state = checkNotNull(change(id) { it.copy(state = security.close(checkNotNull(it.state))) }.state)
+            publishEpoch(state)
+        }
         else if (state != null && room.member) {
             val key = UUID.randomUUID().toString()
             val request = linkedMapOf<String, Any?>("version" to 1L, "id" to key, "room" to id, "epoch" to epochHash(state.epoch), "kind" to "leave",
@@ -310,7 +362,7 @@ internal class RoomKeeper(
         wake.trySend(Unit)
     }
 
-    val unsent: Boolean get() = roomState.value.values.any { it.member && it.state?.outbox?.isNotEmpty() == true }
+    val unsent: Boolean get() = epochs.isNotEmpty() || roomState.value.values.any { it.member && it.state?.outbox?.isNotEmpty() == true }
 
     suspend fun markRead(id: String) {
         val room = roomState.value[id] ?: return

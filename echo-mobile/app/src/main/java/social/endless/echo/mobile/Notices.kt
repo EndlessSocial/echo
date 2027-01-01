@@ -166,10 +166,14 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
                 val hidden = preferences.getStringSet("hidden-people", emptySet()).orEmpty()
                 for (entry in fresh.takeLast(5)) {
                     val comment = services.relays.node("$NAMESPACE/comments/" + entry.text("commentId"))
-                        ?.let { readComment(it, thread.id) } ?: continue
+                        ?.let { readComment(it, thread.id, services.vault.value::key) } ?: continue
+                    // In a private space only what its members encrypted counts.
+                    if (services.vault.value.isPrivate(thread.space) && !comment.sealed) continue
                     if (comment.authorId == me || comment.authorId in hidden || comment.deleted ||
                         comment.signature != SignatureState.Verified || comment.createdAt <= thread.checkedAt) continue
-                    Notices.show(app, Notices.REPLIES, "reply:" + comment.id, "New reply: " + thread.title, comment.content, link(thread))
+                    val locked = comment.sealed && preferences.getBoolean("app-lock", false)
+                    Notices.show(app, Notices.REPLIES, "reply:" + comment.id, if (locked) "New reply" else "New reply: " + thread.title,
+                        if (locked) "Open Echo to read it." else comment.content, link(thread))
                 }
                 val ended = thread.endsAt in 1..now
                 if (ended) Notices.show(app, Notices.POLLS, "ended:" + thread.id, "Poll ended", thread.title, link(thread))

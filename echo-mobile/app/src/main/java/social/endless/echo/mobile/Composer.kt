@@ -61,6 +61,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import social.endless.echo.mobile.core.SpaceCrypto
 import social.endless.echo.mobile.core.randomId
 import java.io.ByteArrayOutputStream
 import java.io.File
@@ -201,7 +202,12 @@ internal fun Composer(
 
     val filledOptions = options.map(String::trim).filter(String::isNotEmpty)
     val duplicates = filledOptions.size != filledOptions.map(String::lowercase).distinct().size
+    val vault by services.vault.collectAsState()
+    val keys by vault.spaces.collectAsState()
+    val sealed = vault.isPrivate(spaceId)
     val missing = when {
+        sealed && keys.none { it.id == spaceId } -> "You left this space. Choose another one."
+        sealed && !poll && photos.isNotEmpty() -> "Photos can’t be encrypted yet. Remove them to post in a private space."
         spaceId.isBlank() -> "Choose a space."
         poll && question.isBlank() -> "Write a question."
         poll && filledOptions.size < 2 -> "Add at least two options."
@@ -219,7 +225,7 @@ internal fun Composer(
                 description = ""
                 options = listOf("", "")
             } else {
-                services.publishPost(spaceId, title.trim(), body.trim(), parseTags(tags), photos)
+                services.publishPost(spaceId, title.trim(), body.trim(), if (sealed) emptyList() else parseTags(tags), photos)
                 postStore.edit().remove("title").remove("body").remove("tags").remove("photos").apply()
                 title = ""
                 body = ""
@@ -327,11 +333,11 @@ internal fun Composer(
                     }
                 }
                 if (preparing) LinearProgressIndicator(Modifier.fillMaxWidth())
-                EchoOutlinedButton(onClick = {
+                if (!sealed) EchoOutlinedButton(onClick = {
                     picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
                 }, enabled = photos.size < MAX_PHOTOS && !preparing) { Text(if (photos.isEmpty()) "Add photos" else "Add more photos") }
             }
-            item {
+            if (!sealed) item {
                 OutlinedTextField(tags, {
                     tags = it.take(200)
                     postStore.edit().putString("tags", tags).apply()
@@ -343,6 +349,8 @@ internal fun Composer(
                 Text(if (profile.showName && profile.displayName.isNotBlank()) "Publishing as ${profile.displayName}."
                     else "Publishing under a random name. You can show your own name on the Account screen.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+                if (sealed) Text("Encrypted for the members of $spaceName. Relays see that something was posted, when, and how many people voted, but not the text.",
+                    color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 EchoButton(onClick = ::publish, enabled = missing == null && !preparing, modifier = Modifier.fillMaxWidth()) {
                     Text(if (poll) "Publish poll" else "Publish post")
@@ -350,7 +358,7 @@ internal fun Composer(
                 missing?.let { Text(it, color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium) }
                 Text("Posts and polls can’t be edited after publishing.", color = MaterialTheme.colorScheme.onSurfaceVariant,
                     style = MaterialTheme.typography.labelMedium)
-                TextButton(enabled = if (poll) question.isNotBlank() else title.isNotBlank() && spaceId.isNotBlank(), onClick = {
+                if (!sealed) TextButton(enabled = if (poll) question.isNotBlank() else title.isNotBlank() && spaceId.isNotBlank(), onClick = {
                     val draft = if (poll) JSONObject().put("kind", "poll").put("title", question).put("body", description).put("options", JSONArray(options))
                     else JSONObject().put("kind", "post").put("title", title).put("body", body)
                     val editor = if (poll) echoUri("create-poll") else echoUri("community", spaceId, "create-post")
@@ -379,7 +387,7 @@ internal fun Composer(
                                 spaceName = space.name
                                 postStore.edit().putString("space", spaceId).putString("space-name", spaceName).apply()
                                 choosingSpace = false
-                            }) { Text(space.name) }
+                            }) { Text(if (space.sealed) space.name + " · private" else space.name) }
                         }
                     }
                     if (spaces.isEmpty()) {
@@ -422,6 +430,12 @@ internal fun CreateSpace(onCreated: () -> Unit, modifier: Modifier = Modifier) {
     var rules by rememberSaveable { mutableStateOf("") }
     var category by rememberSaveable { mutableStateOf("") }
     var problem by remember { mutableStateOf<String?>(null) }
+    var private by rememberSaveable { mutableStateOf(false) }
+    // Not saved with the screen: a password does not belong in the system's saved state.
+    var password by remember { mutableStateOf("") }
+    var working by remember { mutableStateOf(false) }
+    val scope = rememberCoroutineScope()
+    val weak = password.isNotBlank() && password.trim().length < SpaceCrypto.MIN_PASSWORD
     fun address(text: String) = text.lowercase().map { if (it in 'a'..'z' || it in '0'..'9') it else '-' }.joinToString("")
         .replace(Regex("-+"), "-").trimStart('-').take(21)
     LazyColumn(modifier.imePadding(), contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -431,7 +445,14 @@ internal fun CreateSpace(onCreated: () -> Unit, modifier: Modifier = Modifier) {
                 if (!nameTouched) name = address(display)
             }, Modifier.fillMaxWidth(), label = { Text("Name") }, singleLine = true)
         }
-        item {
+        item { ComposerSwitch("Private, end-to-end encrypted", private) { private = it } }
+        if (private) item {
+            OutlinedTextField(password, { password = it.take(200) }, Modifier.fillMaxWidth(), label = { Text("Password (optional)") }, singleLine = true,
+                isError = weak, supportingText = { Text(if (weak) "Use at least ${SpaceCrypto.MIN_PASSWORD} characters."
+                    else "People can always join with an invite link. With a password they can also join by typing it.") },
+                visualTransformation = androidx.compose.ui.text.input.PasswordVisualTransformation(),
+                keyboardOptions = KeyboardOptions(keyboardType = androidx.compose.ui.text.input.KeyboardType.Password))
+        } else item {
             OutlinedTextField(name, { nameTouched = true; name = address(it) }, Modifier.fillMaxWidth(),
                 label = { Text("Address") }, prefix = { Text("c/") }, singleLine = true)
         }
@@ -449,13 +470,28 @@ internal fun CreateSpace(onCreated: () -> Unit, modifier: Modifier = Modifier) {
             OutlinedTextField(rules, { rules = it.take(2_000) }, Modifier.fillMaxWidth(), label = { Text("Rules, one per line (optional)") }, minLines = 3)
         }
         item {
-            Text("Public spaces are open to everybody. Private spaces can be created on the web.",
+            Text(if (private) "Only people with the key can read this space, and nobody can restore a lost key. The category is public, the name and description are not."
+                else "Public spaces are open to everybody.",
                 color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
-            EchoButton(enabled = name.trim('-').length >= 3 && display.isNotBlank() && description.isNotBlank(), modifier = Modifier.fillMaxWidth(), onClick = {
-                try {
+            EchoButton(enabled = !working && !weak && (private || name.trim('-').length >= 3) && display.isNotBlank() && description.isNotBlank(), modifier = Modifier.fillMaxWidth(), onClick = {
+                val ruleList = rules.lines().map { it.trim().take(200) }.filter(String::isNotEmpty).take(10)
+                if (private) {
+                    working = true
+                    scope.launch {
+                        try {
+                            services.createPrivateSpace(display.trim(), description.trim(), ruleList, category, password)
+                            onCreated()
+                        } catch (_: java.security.GeneralSecurityException) {
+                            problem = "Your account or its space keys can’t be opened on this phone."
+                        } catch (_: IOException) {
+                            problem = "There is no room to save this on the phone."
+                        }
+                        working = false
+                    }
+                } else try {
                     services.createSpace(name.trim('-'), display.trim(), description.trim(),
-                        rules.lines().map { it.trim().take(200) }.filter(String::isNotEmpty).take(10), category)
+                        ruleList, category)
                     onCreated()
                 } catch (_: java.security.GeneralSecurityException) {
                     problem = "Your account on this phone can’t be opened. Restore it on the Account screen."

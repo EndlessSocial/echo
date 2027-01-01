@@ -70,6 +70,9 @@ android {
         includeInApk = false
     }
 
+    // Test classes share nothing, so they can run side by side.
+    testOptions.unitTests.all { it.maxParallelForks = 4 }
+
     buildFeatures {
         compose = true
         buildConfig = true
