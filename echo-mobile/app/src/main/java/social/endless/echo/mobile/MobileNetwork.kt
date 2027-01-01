@@ -295,10 +295,12 @@ internal fun MobileNetwork(
 private fun RelayMetric(label: String, value: String, modifier: Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        Text(value, color = MaterialTheme.colorScheme.primary, maxLines = 1,
-            style = MaterialTheme.typography.labelLarge)
-        Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant,
-            style = MaterialTheme.typography.labelSmall)
+        FixedRowText {
+            Text(value, color = MaterialTheme.colorScheme.primary, maxLines = 1,
+                style = MaterialTheme.typography.labelLarge)
+            Text(label, color = MaterialTheme.colorScheme.onSurfaceVariant, maxLines = 1,
+                style = MaterialTheme.typography.labelSmall)
+        }
     }
 }
 @Composable

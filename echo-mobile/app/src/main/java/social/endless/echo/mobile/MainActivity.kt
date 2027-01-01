@@ -98,7 +98,7 @@ class MainActivity : ComponentActivity() {
                     surface = Color.Black,
                     surfaceContainerLowest = Color.Black,
                     surfaceContainerLow = Color(0xFF0B0D0B),
-                    surfaceContainer = Color(0xFF101310),
+                    surfaceContainer = Color(0xFF181D18),
                     surfaceContainerHigh = Color(0xFF141814),
                     surfaceContainerHighest = Color(0xFF1A1F1A),
                     surfaceVariant = Color(0xFF111214),
@@ -309,9 +309,11 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
             else -> tab = EchoTab.Feed
         }
     }
-    val canGoBack = screen != null || selectedKey != null || feed.activeSpace != null || tab == EchoTab.Search
+    val canGoBack = screen != null || selectedKey != null || feed.activeSpace != null ||
+        tab == EchoTab.Search || tab == EchoTab.Saved || tab == EchoTab.More
     // Publish and Network can be bottom tabs of their own, where a back arrow would be misleading.
-    val atRootTab = selectedKey == null && feed.activeSpace == null && tab != EchoTab.Search &&
+    val atRootTab = selectedKey == null && feed.activeSpace == null &&
+        (tab == EchoTab.Feed || tab == EchoTab.Orbit || tab == EchoTab.Spaces || tab == EchoTab.Messages) &&
         when (screenStack.singleOrNull()) {
             EchoScreen.Drafts.name -> EchoDestination.Publish in navigationOrder.items
             EchoScreen.Network.name -> EchoDestination.Network in navigationOrder.items
@@ -513,6 +515,8 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
         val colors = MaterialTheme.colorScheme
         val stripes = if (colors.background.luminance() < .20f) colors.primary.copy(alpha = .035f) else Color.Transparent
         val content = Modifier.fillMaxSize().padding(insets).consumeWindowInsets(insets).echoLines(stripes)
+            // Keep lines readable on tablets and in landscape.
+            .wrapContentWidth().widthIn(max = 640.dp).fillMaxWidth()
         val padding = PaddingValues(18.dp)
         val spacing = Arrangement.spacedBy(14.dp)
         when {
@@ -536,9 +540,15 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
             }
             selectedKey != null -> LazyColumn(content, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                 if (feed.opening) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (detail == null) {
+                // A search row can outlive its post. Never present one the relay has stopped listing.
+                val removed = detail?.partial == true && feed.unlisted == detail.key
+                if (detail == null || removed) {
                     if (!feed.opening) item {
-                        EchoNotice(if (state.loading) "Loading…" else "This item is no longer in your feed history.")
+                        EchoNotice(when {
+                            removed -> "This item is no longer available on Echo."
+                            state.loading -> "Loading…"
+                            else -> "This item is no longer in your feed history."
+                        })
                     }
                 } else {
                     item {
@@ -1127,8 +1137,12 @@ private fun FeedSelector(
         horizontalArrangement = Arrangement.Center,
         verticalAlignment = Alignment.CenterVertically,
     ) {
-        Text(text, color = tint, style = MaterialTheme.typography.labelLarge, maxLines = 1, overflow = TextOverflow.Ellipsis,
-            modifier = Modifier.weight(1f, fill = dropdown))
+        Box(Modifier.weight(1f, fill = dropdown)) {
+            FixedRowText {
+                Text(text, color = tint, style = MaterialTheme.typography.labelLarge, maxLines = 1,
+                    overflow = TextOverflow.Ellipsis)
+            }
+        }
         if (dropdown) EchoLineIcon("M6 9l6 6 6-6", tint, 15.dp)
     }
 }

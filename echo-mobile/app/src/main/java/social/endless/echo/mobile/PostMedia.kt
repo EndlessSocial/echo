@@ -21,6 +21,7 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.AudioAttributes
 import androidx.media3.common.MediaItem
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -81,7 +82,10 @@ private fun EchoVideo(cid: String, openWeb: () -> Unit) {
     var player by remember(cid) { mutableStateOf<ExoPlayer?>(null) }
     var failed by remember(cid) { mutableStateOf(false) }
     DisposableEffect(cid, lifecycle) {
-        val instance = ExoPlayer.Builder(context).build()
+        val instance = ExoPlayer.Builder(context)
+            .setAudioAttributes(AudioAttributes.DEFAULT, /* handleAudioFocus= */ true)
+            .setHandleAudioBecomingNoisy(true)
+            .build()
         instance.addListener(object : Player.Listener {
             override fun onPlayerError(error: PlaybackException) {
                 failed = true
@@ -106,7 +110,12 @@ private fun EchoVideo(cid: String, openWeb: () -> Unit) {
         TextButton(onClick = openWeb) { Text("Open media on Echo") }
     } else if (player != null) {
         AndroidView(
-            factory = { PlayerView(it) },
+            factory = {
+                PlayerView(it).apply {
+                    setShowBuffering(PlayerView.SHOW_BUFFERING_WHEN_PLAYING)
+                    keepScreenOn = true
+                }
+            },
             update = { it.player = player },
             onRelease = { it.player = null },
             modifier = Modifier.fillMaxWidth().aspectRatio(16f / 9),

@@ -1,5 +1,8 @@
 package social.endless.echo.mobile
 
+import androidx.compose.runtime.CompositionLocalProvider
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.unit.Density
 import kotlin.math.roundToInt
 import androidx.compose.ui.graphics.TileMode
 import androidx.compose.ui.graphics.ShaderBrush
@@ -41,6 +44,18 @@ internal fun Modifier.echoLines(color: Color): Modifier = if (color.alpha == 0f)
     Canvas(tile).drawRect(0f, 0f, 1f, line.toFloat(), Paint().apply { this.color = color })
     val brush = ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
     onDrawBehind { drawRect(brush) }
+}
+
+/**
+ * For labels in rows that cannot grow or wrap, such as bottom tabs. They still follow the
+ * device font size, up to the point where neighbouring labels would cut each other off.
+ */
+@Composable
+internal fun FixedRowText(content: @Composable () -> Unit) {
+    val density = LocalDensity.current
+    CompositionLocalProvider(
+        LocalDensity provides Density(density.density, density.fontScale.coerceAtMost(1.15f)), content = content,
+    )
 }
 
 /** Status or empty-state line with an optional action. */

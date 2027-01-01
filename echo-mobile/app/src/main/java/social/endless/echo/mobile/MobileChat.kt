@@ -215,7 +215,7 @@ internal fun MobileMessages(
                     OutlinedTextField(
                         value = filter,
                         onValueChange = { filter = it },
-                        placeholder = { Text("Search by draft or name") },
+                        placeholder = { Text("Search by draft or name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
                         leadingIcon = { EchoLineIcon(CHAT_SEARCH, colors.onSurfaceVariant, 19.dp) },
                         trailingIcon = {
                             if (filter.isNotEmpty()) {

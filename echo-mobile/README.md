@@ -4,11 +4,15 @@ Echo Mobile is the Kotlin and Jetpack Compose Android client. It installs alongs
 
 Build with JDK 21 and Android SDK Platform 37. From the repository root, run `.\android\gradlew.bat -p echo-mobile :app:assembleDebug` on Windows or `bash android/gradlew -p echo-mobile :app:assembleDebug` on Linux and macOS. The debug APK is at `echo-mobile/app/build/outputs/apk/debug/app-debug.apk`.
 
+For the APK to give people, run `:app:assembleRelease` instead. It is minified to about 2.4 MB, against about 16 MB for the debug build, and starts much faster. It is signed when `~/.interpoll-signing/keystore.properties` exists (the same key as the Capacitor app) and unsigned otherwise. Raise `versionCode` in `app/build.gradle.kts` for every release. A debug install has to be removed before a release build can be installed, because their signatures differ.
+
+Run `:app:testDebugUnitTest` and `:app:lintRelease` before pushing. `Pseudonym.kt` is a port of `src/utils/pseudonym.ts`; change both together.
+
 ## Android screens available now
 
 | Screen | Native behavior |
 | --- | --- |
-| Feed and Search | Public posts and polls, pull to refresh, older pages, Mine and Relay scopes, topics, multiple tag filters, exact hashtag search, and search across loaded and saved items. For You ranks the loaded feed by follows and views. Latest keeps the relay order. The feed toolbar stays visible when scrolling, and public IPFS post images and videos have previews. |
+| Feed and Search | Public posts and polls, pull to refresh, older pages, Mine and Relay scopes, topics, multiple tag filters, and search of every public item through the relay, falling back to loaded and saved items when offline. Older pages load while scrolling. For You ranks each loaded page by follows and views. Latest keeps the relay order. The feed toolbar stays visible when scrolling, and post photos (from the public graph or IPFS) and IPFS videos have previews. Authors who did not choose to show their name get the same per-item pseudonym as on the web. |
 | Post and poll details | Text, tags, native share links, saved items, public reply counts, images and IPFS playback. Poll results are shown only when current public feed data permits them. |
 | Orbit and Spaces | Public map, searchable and sortable space directory, individual space feeds, and local follows. The public directory and up to 100 recent feed entries are available offline. Nearby opens Echo's existing consent flow. |
 | Saved | Local reading list with text and hashtag search and separate post and poll filters. Saved records are independent of the recent-feed cache. |

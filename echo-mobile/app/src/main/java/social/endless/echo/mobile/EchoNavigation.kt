@@ -205,12 +205,14 @@ internal fun EchoBottomBar(
                             contentAlignment = Alignment.Center,
                         ) { DestinationIcon(destination, tint) }
                     }
-                    Text(
-                        destination.label, maxLines = 1,
-                        style = MaterialTheme.typography.labelSmall,
-                        color = if (active) colors.primary else colors.onSurfaceVariant,
-                        modifier = Modifier.padding(bottom = 4.dp),
-                    )
+                    FixedRowText {
+                        Text(
+                            destination.label, maxLines = 1,
+                            style = MaterialTheme.typography.labelSmall,
+                            color = if (active) colors.primary else colors.onSurfaceVariant,
+                            modifier = Modifier.padding(bottom = 4.dp),
+                        )
+                    }
                 }
             }
         }

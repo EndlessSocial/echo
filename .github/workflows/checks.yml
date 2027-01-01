@@ -62,3 +62,22 @@ jobs:
           path: |
             android/app/build/outputs/apk/debug/app-debug.apk
             dist/build-info.json
+  echo-mobile:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '21'
+          cache: gradle
+      - uses: android-actions/setup-android@v3
+        with:
+          packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
+      # Without the release keystore this produces an unsigned APK, which still proves that the
+      # minified build works.
+      - run: bash android/gradlew -p echo-mobile :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --no-daemon
+      - uses: actions/upload-artifact@v4
+        with:
+          name: echo-mobile-release-${{ github.sha }}
+          path: echo-mobile/app/build/outputs/apk/release/*.apk

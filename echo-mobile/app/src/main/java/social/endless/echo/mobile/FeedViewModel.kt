@@ -302,15 +302,21 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         private set
     var opening by mutableStateOf(false)
         private set
+    /** Key of the open item when the relay answered but no longer lists it. */
+    var unlisted by mutableStateOf<String?>(null)
+        private set
     private var openRequest: Job? = null
 
     fun refreshEntry(entry: FeedEntry) {
         openRequest?.cancel()
         opened = null
+        unlisted = null
         opening = true
         openRequest = viewModelScope.launch {
             try {
-                opened = withContext(Dispatchers.IO) { fetchEntry(entry) }
+                val current = withContext(Dispatchers.IO) { fetchEntry(entry) }
+                opened = current
+                if (current == null) unlisted = entry.key
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
