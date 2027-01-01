@@ -19,6 +19,7 @@ import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import social.endless.echo.mobile.core.NAMESPACE
+import social.endless.echo.mobile.core.PrivateSpace
 import java.io.File
 import java.io.IOException
 
@@ -95,6 +96,8 @@ internal data class Space(
     /** End-to-end encrypted, and this account has the key. */
     val sealed: Boolean = false,
 )
+internal fun PrivateSpace.toSpace() = Space(id, name, description, rules = rules, sealed = true)
+
 internal data class SpacesState(
     val items: List<Space> = emptyList(),
     val loading: Boolean = false,
@@ -198,7 +201,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         viewModelScope.launch {
             services.vault.collectLatest { vault ->
                 vault.spaces.collect { spaces ->
-                    privateSpaces = spaces.map { Space(it.id, it.name, it.description, rules = it.rules, sealed = true) }
+                    privateSpaces = spaces.map(PrivateSpace::toSpace)
                     // Also after switching accounts: what the key opened must not stay on screen.
                     if (activeSpace?.sealed == true && privateSpaces.none { it.id == activeSpace?.id }) closeSpace()
                 }

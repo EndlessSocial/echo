@@ -102,9 +102,11 @@ internal fun arrangeComments(comments: List<Comment>): List<CommentRow> {
     return rows
 }
 
-internal fun readComment(stored: Map<String, Any?>, threadId: String, key: (String) -> ByteArray? = { null }): Comment? {
+/** [space] is where the thread is. Somebody with the key of another private space must not be able to write into this one. */
+internal fun readComment(stored: Map<String, Any?>, threadId: String, space: String = "", key: (String) -> ByteArray? = { null }): Comment? {
     val sealed = stored["isEncrypted"] == true
-    val fields = if (!sealed) stored else SpaceCrypto.openComment(stored, key(stored.text("communityId")) ?: return null) ?: return null
+    if (sealed && stored.text("communityId") != space) return null
+    val fields = if (!sealed) stored else SpaceCrypto.openComment(stored, key(space) ?: return null) ?: return null
     val id = fields.text("id")
     if (id.isBlank() || fields.text("postId") != threadId) return null
     val deleted = fields["deleted"] == true
@@ -125,6 +127,7 @@ internal fun readComment(stored: Map<String, Any?>, threadId: String, key: (Stri
 internal class ThreadViewModel(application: Application) : AndroidViewModel(application) {
     private val services = application.echo
     private var target: String? = null
+    private var space = ""
     private var request: kotlinx.coroutines.Job? = null
     var comments by mutableStateOf<List<Comment>>(emptyList())
         private set
@@ -137,9 +140,10 @@ internal class ThreadViewModel(application: Application) : AndroidViewModel(appl
     var loadedAt by mutableStateOf(0L)
         private set
 
-    fun open(id: String) {
-        if (target == id) return
+    fun open(id: String, space: String) {
+        if (target == id && this.space == space) return
         target = id
+        this.space = space
         comments = emptyList()
         refresh()
     }
@@ -182,7 +186,7 @@ internal class ThreadViewModel(application: Application) : AndroidViewModel(appl
         index.take(MAX_COMMENTS).map { entry ->
             async {
                 slots.withPermit { services.relays.node("$NAMESPACE/comments/" + entry.text("commentId")) }
-                    ?.let { readComment(it, id, services.vault.value::key) }
+                    ?.let { readComment(it, id, space, services.vault.value::key) }
             }
         }.awaitAll().filterNotNull()
     }

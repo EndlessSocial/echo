@@ -157,6 +157,15 @@ class MainActivity : ComponentActivity() {
                     if (appearance.appLock && !echo.unlocked) LockScreen { echo.unlocked = true }
                     else EchoFeed(feed, thread, account, appearance, pendingDraft, { pendingDraft = null },
                         pendingPhotos, { pendingPhotos = emptyList() }, pendingLink) { pendingLink = null }
+                    if (!appearance.appLock || echo.unlocked) {
+                        val calls by echo.calls.collectAsState()
+                        calls?.let { current ->
+                            val call by current.call.collectAsState()
+                            val messenger by echo.messenger.collectAsState()
+                            val chats = messenger?.chats?.collectAsState()?.value.orEmpty()
+                            if (call.peer.isNotEmpty()) CallScreen(current, call, chats[call.peer]?.title() ?: "Account " + call.peer.take(8))
+                        }
+                    }
                 }
             }
         }
@@ -369,7 +378,8 @@ private fun EchoFeed(
     joining?.let { start ->
         JoinPrivateSpace(start, onJoined = { id ->
             joining = null
-            feed.spacesById[id]?.let(feed::openSpace)
+            // The list on screen hears about the new space a moment later.
+            services.vault.value.spaces.value.firstOrNull { it.id == id }?.let { feed.openSpace(it.toSpace()) }
         }, onClose = { joining = null })
     }
 
@@ -443,7 +453,8 @@ private fun EchoFeed(
         )
     }
     val selectedId = selectedKey?.substringAfter(':')
-    LaunchedEffect(selectedId) { if (selectedId != null) thread.open(selectedId) }
+    val selectedSpace = detail?.communityId.orEmpty()
+    LaunchedEffect(selectedId, selectedSpace) { if (selectedId != null) thread.open(selectedId, selectedSpace) }
 
     fun select(entry: FeedEntry) {
         selected = entry

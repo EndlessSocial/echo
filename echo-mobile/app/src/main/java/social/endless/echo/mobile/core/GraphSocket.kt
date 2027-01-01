@@ -15,7 +15,7 @@ import java.util.concurrent.ConcurrentHashMap
  * Reads graph nodes over one open socket. Asking for a node also subscribes to it: the relay then
  * sends every later change, which [onChange] hears about.
  */
-internal class GraphSocket(private val relays: Relays, private val onChange: (soul: String) -> Unit) {
+internal class GraphSocket(private val relays: Relays, private val onLost: () -> Unit = {}, private val onChange: (soul: String) -> Unit) {
     private class Field(val value: Any?, val at: Long)
 
     private val nodes = ConcurrentHashMap<String, ConcurrentHashMap<String, Field>>()
@@ -43,7 +43,9 @@ internal class GraphSocket(private val relays: Relays, private val onChange: (so
     }
 
     private fun lost(which: WebSocket) {
-        if (socket === which) close()
+        if (socket !== which) return
+        close()
+        onLost()
     }
 
     /** Forgets everything, because changes during the gap were missed. */
@@ -106,6 +108,11 @@ internal class GraphSocket(private val relays: Relays, private val onChange: (so
         }
         val fields = nodes[soul]?.takeIf { it.isNotEmpty() } ?: return relays.node(soul)
         return fields.mapValues { it.value.value }
+    }
+
+    /** Writes without waiting for the relay to store it. For things that are only worth something right now. */
+    suspend fun send(graph: Graph) {
+        if (!connected().send(Js.stringify(Relays.putMessage(randomId(), graph, System.currentTimeMillis())))) throw IOException("Connection lost")
     }
 
     /** For nodes that are read once and never change. */

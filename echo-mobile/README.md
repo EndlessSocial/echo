@@ -4,7 +4,7 @@ Echo Mobile is the Kotlin and Jetpack Compose Android client. It installs alongs
 
 Build with JDK 21 and Android SDK Platform 37. From the repository root, run `.\android\gradlew.bat -p echo-mobile :app:assembleDebug` on Windows or `bash android/gradlew -p echo-mobile :app:assembleDebug` on Linux and macOS. The debug APK is at `echo-mobile/app/build/outputs/apk/debug/app-debug.apk`.
 
-For the APK to give people, run `:app:assembleRelease` instead. It is minified and about 7 MB, most of it the signature library for three processor types. It is signed when `~/.interpoll-signing/keystore.properties` exists (the same key as the Capacitor app) and unsigned otherwise. Raise `versionCode` in `app/build.gradle.kts` for every release. A debug install has to be removed before a release build can be installed, because their signatures differ. Removing the app also removes the account, so save the recovery phrase first.
+For the APK to give people, run `:app:assembleRelease` instead. It is minified and about 24 MB, most of it the calling library for three processor types. It is signed when `~/.interpoll-signing/keystore.properties` exists (the same key as the Capacitor app) and unsigned otherwise. Raise `versionCode` in `app/build.gradle.kts` for every release. A debug install has to be removed before a release build can be installed, because their signatures differ. Removing the app also removes the account, so save the recovery phrase first.
 
 ## What the app does itself
 
@@ -12,8 +12,11 @@ For the APK to give people, run `:app:assembleRelease` instead. It is minified a
 | --- | --- |
 | Feed and Search | Public posts and polls, pull to refresh, older pages, Mine and Relay scopes, topics, tag filters, relay search with an offline fallback, photos and IPFS video. Authors who did not choose to show their name get the same pseudonym as on the web. |
 | Post and poll details | Voting with a verifiable receipt, threaded replies, likes and dislikes, editing and deleting your own replies, hiding people, saving, sharing. Results follow the poll's own rules. |
-| Publish | Posts with up to eight photos, polls, and new public spaces. Drafts persist, and text and photos can be shared into the app. |
+| Publish | Posts with up to eight photos, polls, and new public or private spaces. Drafts persist, and text and photos can be shared into the app. |
 | Messages | End-to-end encrypted conversations with web and Android users: text, photos and files, delivery state, typing, security codes, and a warning when somebody's device changes. |
+| Group rooms | Encrypted rooms shared with the web: invites, joining with the owner's approval, replies, reactions, polls, photos, pins. |
+| Calls | Voice and video calls with web and Android users. Only people you have written to can make the phone ring, and only while the app is open. A running call continues in the background. |
+| Private spaces | Create one or join with an invite link or password. Posts, polls and replies are encrypted on the phone and refused if the key is missing. |
 | Account | Signing key in the Android Keystore, 24-word recovery phrase (the same as on the web), profile, vote receipts, and everything still waiting to be sent. |
 | Orbit, Spaces, Saved, Network, Resilience | Public map and directory, local follows, offline reading list, relay checks. |
 | Android | Home screen widget, notifications with direct reply, app lock, launcher shortcuts, links to `endless.social`, light and dark theme, tablets, landscape and large text. |
@@ -22,7 +25,7 @@ Everything a person does goes through a queue on the phone (`core/Outbox.kt`) an
 
 ## Still only on the web
 
-- Group rooms, calls, private and encrypted spaces and polls, polls that need a sign-in, and moderation.
+- Polls that need a sign-in, photos in private spaces (the web stores those unencrypted, so the app refuses them), group calls, and moderation.
 - Deleting a published post or poll.
 - Google and Microsoft sign-in, which opens the web flow. It needs the Digital Asset Links file on `endless.social` and `ECHO_ENABLE_COMPOSE_OAUTH=true` on the relay.
 
@@ -31,6 +34,9 @@ Everything a person does goes through a queue on the phone (`core/Outbox.kt`) an
 - Echo has no push server. With the app closed, the phone looks for messages and replies about every 30 minutes, and Android may delay that further.
 - An account receives messages on one device at a time, which is how the web protocol works. The app asks before it takes over from a browser, and contacts then have to accept the new device.
 - The app does not report which posts somebody looked at, so reading in it does not raise view counts.
+
+- Calls depend on the networks in between. When neither side can be reached directly, they only work if the relay offers a TURN server (`TURN_SECRET`, `TURN_URLS`).
+- In a private space the relay still sees when something was posted, who wrote a poll or reply, and how many votes each option has.
 
 ## Code that has a twin elsewhere
 
@@ -43,6 +49,9 @@ The files in `core/` produce the same bytes as the web client. Change both sides
 | `core/Ratchet.kt` | `src/services/signalProtocol.ts`, `dmIdentity.ts`, `dmSessionEpoch.ts`, `dmReceiveState.ts` |
 | `core/Messenger.kt` | `src/services/chatService.ts`, `dmDelivery.ts` |
 | `core/Attachments.kt` | `src/services/chatMediaService.ts` |
+| `core/Rooms.kt`, `core/RoomKeeper.kt` | `src/services/groupSecurity.ts`, `groupRoomTransport.ts` |
+| `core/PrivateSpaces.kt` | `src/services/encryptionService.ts`, and the encryption in the post, poll and comment services |
+| `core/Calls.kt` | `src/services/callMachine.ts`, `callService.ts`, `signalingService.ts` |
 
 ## Tests
 

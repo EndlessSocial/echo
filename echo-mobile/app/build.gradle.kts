@@ -20,8 +20,8 @@ android {
         applicationId = "social.endless.echo.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 4
-        versionName = "1.0.0"
+        versionCode = 5
+        versionName = "1.1.0"
         // 32-bit x86 phones no longer exist. x86_64 stays for emulators and Chromebooks.
         ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         // Tests can point a debug build at relays on the developer's computer. See README.md.
@@ -48,7 +48,7 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
         }
         // The release build as it is, but allowed to talk to test relays. Never for publishing.
@@ -60,6 +60,8 @@ android {
     }
 
     packaging {
+        // The calling library is large. Compressed, the download is less than half the size.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += listOf(
             "META-INF/*.version", "META-INF/**/LICENSE*", "META-INF/*.kotlin_module",
             "kotlin/**", "DebugProbesKt.bin", "okhttp3/internal/publicsuffix/NOTICE",
@@ -85,6 +87,7 @@ dependencies {
     implementation("androidx.work:work-runtime:2.12.0")
     implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.26.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("androidx.media3:media3-exoplayer:1.9.2")
     implementation("androidx.media3:media3-ui:1.9.2")
     implementation(platform("androidx.compose:compose-bom:2026.02.00"))

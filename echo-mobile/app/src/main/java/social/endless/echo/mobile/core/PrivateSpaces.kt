@@ -240,7 +240,7 @@ internal class SpaceVault(read: () -> ByteArray?, private val write: (ByteArray)
     fun key(id: String): ByteArray? = state.value.firstOrNull { it.id == id }?.secret
 
     /** Also true after leaving, so that a draft for a private space never goes out in the open. */
-    fun isPrivate(id: String) = id in left || state.value.any { it.id == id }
+    fun isPrivate(id: String) = id.startsWith(PREFIX) || id in left || state.value.any { it.id == id }
 
     @Synchronized
     private fun save(spaces: List<PrivateSpace>, gone: Set<String>) {
@@ -253,5 +253,10 @@ internal class SpaceVault(read: () -> ByteArray?, private val write: (ByteArray)
     }
 
     fun add(space: PrivateSpace) = save(state.value.filterNot { it.id == space.id } + space, left - space.id)
+    companion object {
+        /** Spaces made here are recognisable even when the vault cannot be read. */
+        const val PREFIX = "c-private-"
+    }
+
     fun remove(id: String) = save(state.value.filterNot { it.id == id }, left + id)
 }

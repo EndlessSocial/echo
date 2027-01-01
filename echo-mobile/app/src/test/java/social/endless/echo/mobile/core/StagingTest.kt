@@ -1,6 +1,7 @@
 package social.endless.echo.mobile.core
 
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.launch
 import kotlinx.coroutines.runBlocking
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
@@ -65,6 +66,32 @@ class StagingTest {
     }
 
     @Test
+    fun callSignalsArriveAndAreTakenOffTheRelay() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        try {
+            val annKey = AccountKey.generate()
+            val bobKey = AccountKey.generate()
+            val ann = GraphCallSignals(relays, annKey, scope)
+            val bob = GraphCallSignals(relays, bobKey, scope)
+            val heard = java.util.Collections.synchronizedList(ArrayList<CallSignal>())
+            scope.launch { bob.received.collect { heard += it } }
+            bob.start()
+            delay(500)
+            val id = randomBytes(16).hex()
+            assertTrue(ann.send(bobKey.publicKey, "call-invite", id, meta = mapOf("video" to false)))
+            until("invited") { heard.any { it.kind == "call-invite" && it.from == annKey.publicKey } }
+            repeat(5) { ann.send(bobKey.publicKey, "call-ice", id, candidate = mapOf("candidate" to "$it")) }
+            until("all candidates") { heard.size == 6 }
+            assertEquals((0..4).map { "$it" }, heard.drop(1).map { it.candidate!!["candidate"] })
+            val inbox = "$NAMESPACE/server-config/rtc-signal/" + bobKey.publicKey
+            until("taken off") { runBlocking { relays.node(inbox) }.orEmpty().filterKeys { it != "_" && it != "open" }.values.all { it == null } }
+            bob.stop()
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        }
+    }
+
+    @Test
     fun privateSpacesStayPrivate() = runBlocking {
         val name = "private-" + randomBytes(8).hex()
         val id = "c-$name"
@@ -98,9 +125,10 @@ class StagingTest {
         assertTrue(stranger.entries.isEmpty())
         assertEquals(2, stranger.unreadable)
 
-        val seen = social.endless.echo.mobile.readComment(stored[2], post) { if (it == id) secret else null }!!
+        val seen = social.endless.echo.mobile.readComment(stored[2], post, id) { if (it == id) secret else null }!!
         assertEquals("SECRET reply", seen.content)
         assertNull(social.endless.echo.mobile.readComment(stored[2], post))
+        assertNull("a key for another space", social.endless.echo.mobile.readComment(stored[2], post, "c-other") { secret })
         ann.sent("delete", mapOf("target" to reply))
         val gone = relays.node("$NAMESPACE/comments/$reply")!!
         assertEquals(true, gone["deleted"])

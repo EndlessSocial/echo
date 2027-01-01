@@ -155,9 +155,12 @@ internal class Outbox(
                 // An earlier attempt may have arrived without this phone hearing about it.
                 val space = input.text("communityId")
                 if (job.kind != "space" && spaceKey(space) == null) {
-                    if (input["private"] == true || relays.node("$NAMESPACE/communities/$space")?.get("isEncrypted") == true) {
+                    val node = relays.node("$NAMESPACE/communities/$space")
+                    if (input["private"] == true || node?.get("isEncrypted") == true) {
                         throw RefusedException("This space is private and its key isn’t on this phone. Nothing was sent.")
                     }
+                    // Whether it is private is unknown then, and guessing wrong would publish a secret.
+                    if (node == null) throw IOException("The relay does not have this space")
                 }
                 if (job.recordId.isNotEmpty() && relays.holds(compute { record(key, job) }.expected, attempts = 1)) return finish(key, job)
                 if (job.recordId.isEmpty() || !fresh) {

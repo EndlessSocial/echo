@@ -76,6 +76,7 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import social.endless.echo.mobile.core.Attachment
+import social.endless.echo.mobile.core.CallRecord
 import social.endless.echo.mobile.core.Chat
 import social.endless.echo.mobile.core.ChatMessage
 import social.endless.echo.mobile.core.Delivery
@@ -321,6 +322,8 @@ private fun StatusLine(messenger: Messenger, status: Messenger.Status) {
     }
 }
 
+private fun rowTime(row: Any): Long = (row as? ChatMessage)?.at ?: (row as CallRecord).at
+
 @Composable
 private fun ChatThread(messenger: Messenger, chat: Chat, status: Messenger.Status, modifier: Modifier, onClose: () -> Unit, onHide: () -> Unit) {
     val colors = MaterialTheme.colorScheme
@@ -335,6 +338,12 @@ private fun ChatThread(messenger: Messenger, chat: Chat, status: Messenger.Statu
     var problem by remember { mutableStateOf<String?>(null) }
     var typedAt by remember { mutableLongStateOf(0L) }
     val messages = remember(chat.messages) { chat.messages.filter(ChatMessage::visible).asReversed() }
+    val calls by services.calls.collectAsState()
+    val log by services.callLog.collectAsState()
+    val rows: List<Any> = remember(messages, log) {
+        (messages + log.filter { it.peer == chat.peer }).sortedByDescending(::rowTime)
+    }
+    val startCall = rememberCallPermission { video -> calls?.start(chat.peer, video) }
     val list = rememberLazyListState()
     LaunchedEffect(messages.firstOrNull()?.id) {
         // Somebody reading older messages stays where they are, unless they wrote the new one.
@@ -375,6 +384,10 @@ private fun ChatThread(messenger: Messenger, chat: Chat, status: Messenger.Statu
                 Text(chat.title(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 Text(if (chat.peer in typing) "Typing…" else "End-to-end encrypted", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
+            if (calls != null && messages.any { it.outgoing }) {
+                ChatIcon("Voice call", HANDSET) { startCall(false) }
+                ChatIcon("Video call", CAMERA) { startCall(true) }
+            }
             Box {
                 ChatIcon("Conversation options", "M12 5v1 M12 11.5v1 M12 18v1") { menu = true }
                 DropdownMenu(menu, { menu = false }) {
@@ -395,15 +408,21 @@ private fun ChatThread(messenger: Messenger, chat: Chat, status: Messenger.Statu
         }
         LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, reverseLayout = true, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
             verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            if (messages.isEmpty()) item { EchoNotice("Nobody but the two of you can read what you write here.") }
-            items(messages.size, key = { messages[it].id }) { index ->
-                val message = messages[index]
-                val older = messages.getOrNull(index + 1)
+            if (rows.isEmpty()) item { EchoNotice("Nobody but the two of you can read what you write here.") }
+            items(rows.size, key = { (rows[it] as? ChatMessage)?.id ?: ("call-" + rowTime(rows[it])) }) { index ->
+                val row = rows[index]
+                val older = rows.getOrNull(index + 1)
+                val at = rowTime(row)
                 Column(Modifier.fillMaxWidth()) {
-                    if (older == null || !sameDay(older.at, message.at)) Text(
-                        DateUtils.formatDateTime(context, message.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY),
+                    if (older == null || !sameDay(rowTime(older), at)) Text(
+                        DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY),
                         Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
-                    MessageBubble(message, onRetry = { scope.launch { messenger.retry(chat.peer, message.id) } })
+                    when (row) {
+                        is ChatMessage -> MessageBubble(row, onRetry = { scope.launch { messenger.retry(chat.peer, row.id) } })
+                        is CallRecord -> Text(callRecordText(row) + " · " + DateUtils.formatDateTime(context, at, DateUtils.FORMAT_SHOW_TIME),
+                            Modifier.align(Alignment.CenterHorizontally).padding(vertical = 4.dp), style = MaterialTheme.typography.labelMedium,
+                            color = if (row.kind == "missed" && !row.outgoing) colors.error else colors.onSurfaceVariant)
+                    }
                 }
             }
         }
@@ -464,7 +483,7 @@ private fun ChatThread(messenger: Messenger, chat: Chat, status: Messenger.Statu
                         dialog = null
                         if (hide) onHide() else {
                             draft = ""
-                            services.scope.launch { messenger.delete(chat.peer) }
+                            services.scope.launch { messenger.delete(chat.peer); services.forgetCalls(chat.peer) }
                             onClose()
                         }
                     }) { Text(if (hide) "Hide" else "Delete") }

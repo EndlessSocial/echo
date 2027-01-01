@@ -25,6 +25,10 @@ const stubs = {
   keyService: `
     import { schnorr } from '@noble/curves/secp256k1.js'; import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
     export const KeyService = { getPublicKey: (k) => bytesToHex(schnorr.getPublicKey(hexToBytes(k))) };`,
+  // Calls only need these two for sending, which the test does itself.
+  gunService: 'export const GunService = {};',
+  websocketService: 'export const WebSocketService = {};',
+  webrtcService: 'export const WebRTCService = {};',
 };
 const entry = `
   export { getOrCreateAuthenticatedIdentityBundle, SignalSession, getSafetyNumber } from './src/services/signalProtocol.ts';
@@ -32,13 +36,14 @@ const entry = `
   export { envelopeDigest } from './src/services/dmDelivery.ts';
   export { KeyService } from './src/services/keyService.ts';
   export { EncryptionService } from './src/services/encryptionService.ts';
+  export { SignalingService } from './src/services/signalingService.ts';
   export { GroupSecurity, sealTo, openSeal, joinContext, epochHash } from './src/services/groupSecurity.ts';`;
 const { outputFiles } = await build({
   stdin: { contents: entry, resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node',
   alias: { '@': path.join(root, 'src') }, logLevel: 'error', external: ['crypto', 'buffer'],
   banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
   plugins: [{ name: 'stubs', setup(b) {
-    b.onLoad({ filter: /services\/(storageService|keyService)\.ts$/ }, ({ path: p }) =>
+    b.onLoad({ filter: /services\/(storageService|keyService|gunService|websocketService|webrtcService)\.ts$/ }, ({ path: p }) =>
       ({ contents: stubs[path.basename(p, '.ts')], loader: 'ts', resolveDir: root }));
   } }],
 });
@@ -80,6 +85,11 @@ const commands = {
   roomRead: async ({ room, envelope }) => { const { row } = await (await group()).receive(room, envelope); return { text: row.text, name: row.senderName, ext: row.ext ?? null }; },
   sealJoin: async ({ to, room, id, text }) => ({ sealed: await web.sealTo(to, text, web.joinContext(room, id)) }),
   openJoin: async ({ sealed, room, id }) => ({ text: await web.openSeal(await own(), sealed, web.joinContext(room, id)) }),
+  callSeal: async ({ to, kind, call, sdp, candidate, meta }) => {
+    Object.assign(web.SignalingService, { myPubkey: me, myPrivkey: privateKey });
+    return { envelope: web.SignalingService.buildEnvelope({ pubkey: to }, kind, { callId: call, sdp, candidate, meta }, 'web-peer') };
+  },
+  callOpen: async ({ envelope }) => ({ signal: web.SignalingService.verifyEnvelope(envelope) }),
   account: async () => ({ account: me }),
   bundle: async () => ({ bundle: (await own()).bundle }),
   encrypt: async ({ peer, text, bundle }) => ({ envelope: await session(peer).encrypt(text, await own(), bundle) }),

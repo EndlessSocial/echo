@@ -349,7 +349,7 @@ internal fun Composer(
                 Text(if (profile.showName && profile.displayName.isNotBlank()) "Publishing as ${profile.displayName}."
                     else "Publishing under a random name. You can show your own name on the Account screen.",
                     color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                if (sealed) Text("Encrypted for the members of $spaceName. Relays see that something was posted, when, and how many people voted, but not the text.",
+                if (sealed) Text("Encrypted for the members of $spaceName. Relays can’t read the text. They see when something was posted, who wrote a poll, and the number of votes.",
                     color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
                 problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
                 EchoButton(onClick = ::publish, enabled = missing == null && !preparing, modifier = Modifier.fillMaxWidth()) {

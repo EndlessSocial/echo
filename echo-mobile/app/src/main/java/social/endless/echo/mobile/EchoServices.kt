@@ -28,7 +28,13 @@ import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import social.endless.echo.mobile.core.AccountKey
 import social.endless.echo.mobile.core.Attachment
+import social.endless.echo.mobile.core.Call
+import social.endless.echo.mobile.core.CallRecord
+import social.endless.echo.mobile.core.Calls
 import social.endless.echo.mobile.core.Chat
+import social.endless.echo.mobile.core.GraphCallSignals
+import social.endless.echo.mobile.core.asFields
+import social.endless.echo.mobile.core.callServers
 import social.endless.echo.mobile.core.ChatMessage
 import social.endless.echo.mobile.core.EncryptedStore
 import social.endless.echo.mobile.core.Job
@@ -54,6 +60,7 @@ import social.endless.echo.mobile.core.long
 import social.endless.echo.mobile.core.randomBytes
 import social.endless.echo.mobile.core.text
 import social.endless.echo.mobile.core.verifiedProfile
+import social.endless.echo.mobile.core.visible
 import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -181,6 +188,14 @@ internal class EchoServices(private val app: Application) {
     val messenger: StateFlow<Messenger?> = messengerState
     private val roomsState = MutableStateFlow<RoomKeeper?>(null)
     val rooms: StateFlow<RoomKeeper?> = roomsState
+    private val callState = MutableStateFlow<Calls?>(null)
+    /** Open together with the messages, because only people one writes with can call. */
+    val calls: StateFlow<Calls?> = callState
+    private var callSignals: GraphCallSignals? = null
+    val callSound by lazy { CallSound(app) }
+    private val callLogState = MutableStateFlow<List<CallRecord>>(emptyList())
+    val callLog: StateFlow<List<CallRecord>> = callLogState
+    private var callStore: EncryptedStore? = null
     private val messengerLock = Mutex()
     private var messengerTasks: kotlinx.coroutines.Job? = null
     /** The conversation on screen, which needs no notification. */
@@ -209,11 +224,13 @@ internal class EchoServices(private val app: Application) {
                     launch { keeper.received.collect { (room, row) -> announceRoom(room, row) } }
                     opened.received.collect { (chat, message) -> announce(chat, message) }
                 }
+                openCalls(account, opened, store)
                 roomsState.value = keeper
                 messengerState.value = opened
                 if (visible) {
                     opened.start()
                     keeper.start()
+                    callSignals?.start()
                 }
                 null
             } catch (_: java.security.GeneralSecurityException) {
@@ -223,6 +240,56 @@ internal class EchoServices(private val app: Application) {
             }
         }
     }
+
+    private fun openCalls(account: AccountKey, messenger: Messenger, store: EncryptedStore) {
+        callStore = store
+        callLogState.value = (store.read("calls")?.get("calls") as? List<*>).orEmpty().mapNotNull { it.asFields() }.map { f ->
+            CallRecord(f.text("peer"), f.text("kind"), f.long("at"), f.long("seconds"), f["video"] == true, f["outgoing"] == true)
+        }
+        val signals = GraphCallSignals(relays, account, scope)
+        val calls = Calls(account.publicKey, signals, scope, { video, events -> RtcLine(app, video, events) }, { callServers(relays, account) },
+            allowed = { peer ->
+                val chat = messenger.chats.value[peer]
+                // Only people this person has written to can make the phone ring.
+                chat != null && !chat.removed && chat.messages.any { it.outgoing && it.visible } &&
+                    peer !in app.getSharedPreferences("echo-mobile-settings", 0).getStringSet("hidden-people", emptySet()).orEmpty()
+            }, log = ::remember)
+        callSignals = signals
+        callState.value = calls
+        callTasks = scope.launch {
+            launch { signals.received.collect(calls::receive) }
+            launch(Dispatchers.Main) {
+                calls.call.collect { call ->
+                    callSound.follow(call)
+                    if (!call.live && !visible) signals.stop()
+                }
+            }
+            calls.line.collect { if (it != null) CallForeground.start(app) }
+        }
+    }
+    private var callTasks: kotlinx.coroutines.Job? = null
+
+    private fun remember(record: CallRecord) {
+        saveCalls((callLogState.value + record).takeLast(300))
+        if (record.outgoing || record.kind != "missed" || (visible && openChat == record.peer)) return
+        val locked = app.getSharedPreferences("echo-mobile-settings", 0).getBoolean("app-lock", false)
+        val name = messengerState.value?.chats?.value?.get(record.peer)?.title().orEmpty()
+        Notices.show(app, Notices.MESSAGES, "chat:" + record.peer, if (locked) "Missed call" else name.ifEmpty { "Echo" },
+            if (locked) "Open Echo to see who called." else "Missed call", echoUri("app", "messages", record.peer))
+    }
+
+    private fun saveCalls(records: List<CallRecord>) {
+        callLogState.value = records
+        try {
+            callStore?.write("calls", mapOf("calls" to records.map {
+                mapOf("peer" to it.peer, "kind" to it.kind, "at" to it.at, "seconds" to it.seconds, "video" to it.video, "outgoing" to it.outgoing)
+            }))
+        } catch (_: java.io.IOException) {
+            // Only the list of calls is behind.
+        }
+    }
+
+    fun forgetCalls(peer: String) = saveCalls(callLogState.value.filterNot { it.peer == peer })
 
     private fun announceRoom(room: Room, row: RoomRow) {
         // Joining a room brings older messages with it. Those are not news.
@@ -254,11 +321,13 @@ internal class EchoServices(private val app: Application) {
         this.visible = visible
         if (visible) {
             roomsState.value?.start()
+            callSignals?.start()
             if (messengerState.value != null) messengerState.value?.start() else if (messagesOn) scope.launch { openMessages() }
             if (outbox.unfinished) sendNow()
         } else messengerState.value?.let {
             it.stop()
             roomsState.value?.stop()
+            if (callState.value?.call?.value?.live != true) callSignals?.stop()
             if (it.unsent || roomsState.value?.unsent == true) MessageWorker.schedule(app)
         }
     }
@@ -354,9 +423,19 @@ internal class EchoServices(private val app: Application) {
         messengerState.value = null
         roomsState.value?.stop()
         roomsState.value = null
+        callState.value?.close()
+        callState.value = null
+        callSignals?.stop()
+        callSignals = null
+        callTasks?.cancel()
+        scope.launch(Dispatchers.Main) { callSound.follow(Call()) }
+        callLogState.value = emptyList()
+        callStore = null
         preferences.edit().remove("room-name").apply()
         preferences.edit().putBoolean("messages-on", false).apply()
         Notices.clearAll(app)
+        // A draft for a private space of the old account must not be published by the new one.
+        app.getSharedPreferences("post-draft", 0).edit().remove("space").remove("space-name").apply()
         vaultState.value = openVault(next.publicKey)
         accountState.value = next
         scope.launch { loadProfile() }
@@ -479,6 +558,8 @@ internal class EchoServices(private val app: Application) {
             val key = invited ?: SpaceCrypto.passwordKey(password, id)
             val space = SpaceCrypto.openSpace(node + ("id" to id), key, byPassword = invited == null)
                 ?: return@withContext if (invited == null) "That password is wrong." else "This invite doesn’t open the space."
+            // A second key for the same space would make everything written with the first one unreadable.
+            vaultState.value.key(id)?.let { if (!it.contentEquals(key)) return@withContext "You’re already in this space with a different key. Leave it first if you want to use this one." }
             vaultState.value.add(space)
             null
         } catch (_: java.security.GeneralSecurityException) {

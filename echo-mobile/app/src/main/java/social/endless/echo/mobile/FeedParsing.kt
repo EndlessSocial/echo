@@ -9,6 +9,7 @@ import kotlinx.coroutines.sync.Semaphore
 import kotlinx.coroutines.sync.withPermit
 import social.endless.echo.mobile.core.NAMESPACE
 import social.endless.echo.mobile.core.SpaceCrypto
+import social.endless.echo.mobile.core.long
 import social.endless.echo.mobile.core.text
 import org.json.JSONObject
 import java.util.Locale
@@ -49,6 +50,16 @@ internal suspend fun unlockFeed(response: JSONObject, space: String, key: ByteAr
                         listOf("question", "description", "authorName").forEach { data.put(it, shown.text(it)) }
                         data.put("options", JSONArray(texts.sortedBy { it.text("id").substringAfterLast('-').toIntOrNull() }.map { JSONObject(it) }))
                     }?.first
+                }
+            }
+            if (opened != null) {
+                // Only counters may come from the relay. Anything else it could make up, such as a video or an author.
+                listOf("videoCID", "videoThumbnailCID", "videoDuration", "videoSize", "tags", "category", "imageThumbnail").forEach(data::remove)
+                listOf("authorId", "createdAt", "communityId").forEach { data.put(it, opened[it]) }
+                if (poll) {
+                    data.put("expiresAt", opened.long("expiresAt"))
+                    listOf("allowMultipleChoices", "showResultsBeforeVoting", "authorShowRealName", "requireLogin").forEach { data.put(it, opened[it] == true) }
+                    data.put("voteTrustPolicy", (opened["voteTrustPolicy"] as? String)?.let { text -> runCatching { JSONObject(text) }.getOrNull() } ?: JSONObject.NULL)
                 }
             }
             data.put("isEncrypted", opened == null)

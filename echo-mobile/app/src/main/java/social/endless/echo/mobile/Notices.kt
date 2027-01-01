@@ -40,12 +40,14 @@ internal object Notices {
     const val REPLIES = "replies"
     const val POLLS = "polls"
     const val MESSAGES = "messages"
+    const val CALLS = "calls"
 
     fun createChannels(context: Context) {
         context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
             NotificationChannel(REPLIES, "Replies", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(POLLS, "Poll results", NotificationManager.IMPORTANCE_DEFAULT),
             NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH),
+            NotificationChannel(CALLS, "Ongoing call", NotificationManager.IMPORTANCE_LOW),
         ))
     }
 
@@ -87,7 +89,7 @@ internal object Notices {
 
 /** Remembers the threads and polls this person took part in, and looks for news in them. */
 internal class ReplyWatch(private val app: Application, private val services: EchoServices, private val file: JsonFile) {
-    private data class Thread(val id: String, val title: String, val space: String, val checkedAt: Long, val endsAt: Long)
+    private data class Thread(val id: String, val title: String, val space: String, val checkedAt: Long, val endsAt: Long, val account: String)
 
     private val threads = LinkedHashMap<String, Thread>()
     private val preferences = app.getSharedPreferences("echo-mobile-settings", Context.MODE_PRIVATE)
@@ -96,7 +98,7 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
         (file.read()?.get("threads") as? List<*>).orEmpty().forEach { row ->
             val fields = row.asFields() ?: return@forEach
             threads[fields.text("id")] = Thread(fields.text("id"), fields.text("title"), fields.text("space"),
-                fields.long("checkedAt"), fields.long("endsAt"))
+                fields.long("checkedAt"), fields.long("endsAt"), fields.text("account"))
         }
     }
 
@@ -135,7 +137,7 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
             }
             val known = threads[id]
             if (known != null && (known.endsAt > 0 || endsAt == 0L)) return@forEach
-            threads[id] = Thread(id, title, job.input.text("communityId"), known?.checkedAt ?: maxOf(job.createdAt, job.recordAt), endsAt)
+            threads[id] = Thread(id, title, job.input.text("communityId"), known?.checkedAt ?: maxOf(job.createdAt, job.recordAt), endsAt, job.account)
             changed = true
         }
         if (changed) save()
@@ -144,7 +146,7 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
     private fun save() {
         while (threads.size > 60) threads.remove(threads.keys.first())
         file.write(mapOf("threads" to threads.values.map {
-            mapOf("id" to it.id, "title" to it.title, "space" to it.space, "checkedAt" to it.checkedAt, "endsAt" to it.endsAt)
+            mapOf("id" to it.id, "title" to it.title, "space" to it.space, "checkedAt" to it.checkedAt, "endsAt" to it.endsAt, "account" to it.account)
         }))
     }
 
@@ -155,7 +157,7 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
     suspend fun check(): Boolean {
         val now = System.currentTimeMillis()
         val me = services.accountId ?: return true
-        val due = synchronized(this) { threads.values.toList().takeLast(25) }
+        val due = synchronized(this) { threads.values.filter { it.account.isEmpty() || it.account == me }.takeLast(25) }
         var reached = true
         due.forEach { thread ->
             try {
@@ -163,20 +165,20 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
                 // A time far ahead would silence every later reply, so such entries do not count.
                 val fresh = rows.orEmpty().mapNotNull { it.asFields()?.get("data").asFields() }
                     .filter { it.long("createdAt") in thread.checkedAt + 1..now + 120_000 }.sortedBy { it.long("createdAt") }
+                val locked = services.vault.value.isPrivate(thread.space) && preferences.getBoolean("app-lock", false)
                 val hidden = preferences.getStringSet("hidden-people", emptySet()).orEmpty()
                 for (entry in fresh.takeLast(5)) {
                     val comment = services.relays.node("$NAMESPACE/comments/" + entry.text("commentId"))
-                        ?.let { readComment(it, thread.id, services.vault.value::key) } ?: continue
+                        ?.let { readComment(it, thread.id, thread.space, services.vault.value::key) } ?: continue
                     // In a private space only what its members encrypted counts.
                     if (services.vault.value.isPrivate(thread.space) && !comment.sealed) continue
                     if (comment.authorId == me || comment.authorId in hidden || comment.deleted ||
                         comment.signature != SignatureState.Verified || comment.createdAt <= thread.checkedAt) continue
-                    val locked = comment.sealed && preferences.getBoolean("app-lock", false)
                     Notices.show(app, Notices.REPLIES, "reply:" + comment.id, if (locked) "New reply" else "New reply: " + thread.title,
                         if (locked) "Open Echo to read it." else comment.content, link(thread))
                 }
                 val ended = thread.endsAt in 1..now
-                if (ended) Notices.show(app, Notices.POLLS, "ended:" + thread.id, "Poll ended", thread.title, link(thread))
+                if (ended) Notices.show(app, Notices.POLLS, "ended:" + thread.id, "Poll ended", if (locked) "Open Echo to see the result." else thread.title, link(thread))
                 val latest = fresh.maxOfOrNull { it.long("createdAt") }?.coerceAtMost(now) ?: thread.checkedAt
                 if (latest != thread.checkedAt || ended) synchronized(this) {
                     threads[thread.id] = thread.copy(checkedAt = latest, endsAt = if (ended) 0 else thread.endsAt)
