@@ -1,0 +1,168 @@
+package social.endless.echo.mobile
+
+import android.Manifest
+import android.app.Application
+import android.app.Notification
+import android.app.NotificationChannel
+import android.app.NotificationManager
+import android.app.PendingIntent
+import android.content.Context
+import android.content.Intent
+import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingPeriodicWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.PeriodicWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import social.endless.echo.mobile.core.Job
+import social.endless.echo.mobile.core.JobState
+import social.endless.echo.mobile.core.JsonFile
+import social.endless.echo.mobile.core.NAMESPACE
+import social.endless.echo.mobile.core.asFields
+import social.endless.echo.mobile.core.commentIndexSoul
+import social.endless.echo.mobile.core.long
+import social.endless.echo.mobile.core.text
+import java.io.IOException
+import java.util.concurrent.TimeUnit
+
+/** Android notifications. Echo has no push server, so the phone itself looks for news. */
+internal object Notices {
+    const val REPLIES = "replies"
+    const val POLLS = "polls"
+    const val MESSAGES = "messages"
+
+    fun createChannels(context: Context) {
+        context.getSystemService(NotificationManager::class.java).createNotificationChannels(listOf(
+            NotificationChannel(REPLIES, "Replies", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(POLLS, "Poll results", NotificationManager.IMPORTANCE_DEFAULT),
+            NotificationChannel(MESSAGES, "Messages", NotificationManager.IMPORTANCE_HIGH),
+        ))
+    }
+
+    fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
+        context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
+
+    fun show(context: Context, channel: String, key: String, title: String, text: String, link: Uri) {
+        if (!allowed(context)) return
+        val open = Intent(Intent.ACTION_VIEW, link, context, MainActivity::class.java)
+        val notification = Notification.Builder(context, channel)
+            .setSmallIcon(R.drawable.ic_notice)
+            .setContentTitle(title.take(120)).setContentText(text.take(300))
+            .setStyle(Notification.BigTextStyle().bigText(text.take(600)))
+            // Words of other people stay off the lock screen when the person hides sensitive content.
+            .setVisibility(Notification.VISIBILITY_PRIVATE)
+            .setContentIntent(PendingIntent.getActivity(context, key.hashCode(), open,
+                PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
+            .setAutoCancel(true).build()
+        context.getSystemService(NotificationManager::class.java).notify(key, 1, notification)
+    }
+}
+
+/** Remembers the threads and polls this person took part in, and looks for news in them. */
+internal class ReplyWatch(private val app: Application, private val services: EchoServices, private val file: JsonFile) {
+    private data class Thread(val id: String, val title: String, val space: String, val checkedAt: Long, val endsAt: Long)
+
+    private val threads = LinkedHashMap<String, Thread>()
+    private val preferences = app.getSharedPreferences("echo-mobile-settings", Context.MODE_PRIVATE)
+
+    init {
+        (file.read()?.get("threads") as? List<*>).orEmpty().forEach { row ->
+            val fields = row.asFields() ?: return@forEach
+            threads[fields.text("id")] = Thread(fields.text("id"), fields.text("title"), fields.text("space"),
+                fields.long("checkedAt"), fields.long("endsAt"))
+        }
+    }
+
+    var enabled: Boolean
+        get() = preferences.getBoolean("reply-notices", false)
+        set(value) {
+            preferences.edit().putBoolean("reply-notices", value).apply()
+            schedule()
+        }
+
+    fun schedule() {
+        val work = WorkManager.getInstance(app)
+        if (!enabled) {
+            work.cancelUniqueWork("watch")
+            return
+        }
+        work.enqueueUniquePeriodicWork("watch", ExistingPeriodicWorkPolicy.KEEP,
+            PeriodicWorkRequestBuilder<WatchWorker>(30, TimeUnit.MINUTES)
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED, requiresBatteryNotLow = true)).build())
+    }
+
+    @Synchronized
+    fun remember(jobs: List<Job>) {
+        var changed = false
+        jobs.filter { it.state == JobState.Sent }.forEach { job ->
+            val (id, title) = when (job.kind) {
+                "post" -> job.recordId to job.input.text("title")
+                "poll" -> job.recordId to job.input.text("question")
+                "comment", "vote" -> job.target to job.input.text("title")
+                else -> return@forEach
+            }
+            val endsAt = when (job.kind) {
+                "poll" -> job.recordAt + job.input.long("duration")
+                "vote" -> job.input.long("expiresAt")
+                else -> 0
+            }
+            val known = threads[id]
+            if (known != null && (known.endsAt > 0 || endsAt == 0L)) return@forEach
+            threads[id] = Thread(id, title, job.input.text("communityId"), known?.checkedAt ?: maxOf(job.createdAt, job.recordAt), endsAt)
+            changed = true
+        }
+        if (changed) save()
+    }
+
+    private fun save() {
+        while (threads.size > 60) threads.remove(threads.keys.first())
+        file.write(mapOf("threads" to threads.values.map {
+            mapOf("id" to it.id, "title" to it.title, "space" to it.space, "checkedAt" to it.checkedAt, "endsAt" to it.endsAt)
+        }))
+    }
+
+    private fun link(thread: Thread): Uri = echoUri(if (thread.id.startsWith("poll-")) "poll" else "post", thread.id).buildUpon()
+        .appendQueryParameter("space", thread.space).build()
+
+    /** Returns false when a relay could not be reached. */
+    suspend fun check(): Boolean {
+        val now = System.currentTimeMillis()
+        val me = services.accountId ?: return true
+        val due = synchronized(this) { threads.values.toList().takeLast(25) }
+        var reached = true
+        due.forEach { thread ->
+            try {
+                val rows = services.relays.nodes(commentIndexSoul(thread.id) + "/").body["results"] as? List<*>
+                val fresh = rows.orEmpty().mapNotNull { it.asFields()?.get("data").asFields() }
+                    .filter { it.long("createdAt") > thread.checkedAt }.sortedBy { it.long("createdAt") }
+                var shown = 0
+                for (entry in fresh.takeLast(5)) {
+                    val comment = services.relays.node("$NAMESPACE/comments/" + entry.text("commentId")) ?: continue
+                    if (comment.text("authorId") == me || comment["deleted"] == true || comment["isEncrypted"] == true) continue
+                    Notices.show(app, Notices.REPLIES, "reply:" + entry.text("commentId"), "New reply: " + thread.title,
+                        comment.text("content"), link(thread))
+                    shown++
+                }
+                val ended = thread.endsAt in 1..now
+                if (ended) Notices.show(app, Notices.POLLS, "ended:" + thread.id, "Poll ended", thread.title, link(thread))
+                val latest = fresh.maxOfOrNull { it.long("createdAt") }?.coerceAtMost(now) ?: thread.checkedAt
+                if (latest != thread.checkedAt || ended) synchronized(this) {
+                    threads[thread.id] = thread.copy(checkedAt = latest, endsAt = if (ended) 0 else thread.endsAt)
+                    save()
+                }
+            } catch (_: IOException) {
+                reached = false
+            }
+        }
+        return reached
+    }
+}
+
+class WatchWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result =
+        if (applicationContext.echo.watch.check() || runAttemptCount >= 2) Result.success() else Result.retry()
+}

@@ -17,6 +17,7 @@ import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import social.endless.echo.mobile.core.NAMESPACE
 import java.io.File
 import java.io.IOException
 
@@ -48,7 +49,15 @@ internal data class FeedEntry(
     val resultsStatus: String? = null,
     /** From the search index: options, media and results are missing. */
     val partial: Boolean = false,
+    val authorId: String = "",
+    val optionIds: List<String> = emptyList(),
+    /** Counts the poll's settings hide until this person has voted. */
+    val resultsAfterVoting: List<PollTally>? = null,
+    val voting: Voting = Voting.None,
 )
+
+/** How a poll can be voted in: here, here with extra proof of work, or only on the web. */
+internal enum class Voting { None, Open, Work, Web }
 
 internal data class PollTally(val label: String, val votes: Long)
 
@@ -95,7 +104,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         spacePreferences.edit().putStringSet("ids", followedSpaceIds.toSet()).apply()
     }
 
-    private val spacesCache = AtomicFile(File(application.noBackupFilesDir, "public-spaces-v1.json"))
+    private val spacesCache = AtomicFile(File(application.noBackupFilesDir, "public-spaces-v5.json"))
     private val cache = AtomicFile(File(application.noBackupFilesDir, "public-feed-v1.json"))
     private val bookmarks = AtomicFile(File(application.noBackupFilesDir, "bookmarks-v1.json"))
     var saved by mutableStateOf<List<FeedEntry>>(emptyList())
@@ -128,6 +137,9 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
     }
 
     private var refreshedAt = 0L
+    /** When the relay last answered with the counts now on screen. */
+    var loadedAt by mutableStateOf(0L)
+        private set
 
     fun refreshIfStale() {
         if (refreshedAt > 0 && SystemClock.elapsedRealtime() - refreshedAt > 10 * 60_000L) load()
@@ -151,6 +163,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
                     } catch (_: IOException) {
                         // The live feed remains usable when local storage is unavailable.
                     }
+                    loadedAt = System.currentTimeMillis()
                     page.copy(entries = entries, pageEnds = if (older) previous.pageEnds + entries.size else listOf(entries.size))
                 }
             } catch (cancelled: CancellationException) {
@@ -221,7 +234,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
             }
             try {
                 val items = withContext(Dispatchers.IO) {
-                    val rows = relayJson("/api/communities?dataVersion=v4").getJSONArray("communities")
+                    val rows = relayJson("/api/communities?dataVersion=$NAMESPACE").getJSONArray("communities")
                     val publicSpaces = parseSpaces(rows)
                     try {
                         val stream = spacesCache.startWrite()
@@ -325,6 +338,26 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         )
     }
 
+    /** Opens a post or poll from a link, where only its kind and ID are known. */
+    fun openLink(kind: String, id: String) {
+        openRequest?.cancel()
+        opened = null
+        unlisted = null
+        opening = true
+        openRequest = viewModelScope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { fetchItem(kind, id) }
+                opened = found
+                if (found == null) unlisted = "$kind:$id"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The screen offers to try again.
+            }
+            opening = false
+        }
+    }
+
     fun refreshEntry(entry: FeedEntry) {
         openRequest?.cancel()
         opened = null
@@ -333,6 +366,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         openRequest = viewModelScope.launch {
             try {
                 val current = withContext(Dispatchers.IO) { fetchEntry(entry) }
+                loadedAt = System.currentTimeMillis()
                 opened = current
                 if (current == null) {
                     unlisted = entry.key
@@ -352,7 +386,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         val next = if (saved.any { it.key == entry.key }) {
             saved.filterNot { it.key == entry.key }
         } else {
-            listOf(entry.copy(results = null, resultsStatus = null)) + saved
+            listOf(entry.copy(results = null, resultsStatus = null, resultsAfterVoting = null)) + saved
         }
         saveError = false
         saving = true
@@ -399,6 +433,9 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
                         videoDuration = row.optLong("videoDuration").coerceAtLeast(0),
                         videoSize = row.optLong("videoSize").coerceAtLeast(0),
                         category = (row.opt("category") as? String)?.let(::normalizeTag)?.takeIf(String::isNotEmpty),
+                        authorId = row.optString("authorId"),
+                        optionIds = row.optString("optionIds").split(',').filter(String::isNotEmpty),
+                        voting = Voting.entries.firstOrNull { it.name == row.optString("voting") } ?: Voting.Web,
                     )
                 )
             }
@@ -432,6 +469,9 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
                     .put("videoThumbnailCID", entry.videoPosterCid)
                     .put("videoDuration", entry.videoDuration)
                     .put("videoSize", entry.videoSize)
+                    .put("authorId", entry.authorId)
+                    .put("optionIds", entry.optionIds.joinToString(","))
+                    .put("voting", entry.voting.name)
             )
         }
         val stream = file.startWrite()

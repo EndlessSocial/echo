@@ -8,8 +8,6 @@ import android.os.Build
 import android.os.SystemClock
 import android.util.Base64
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Modifier
@@ -27,7 +25,7 @@ import java.net.URL
 import java.security.MessageDigest
 import java.security.SecureRandom
 
-private const val RELAY_ORIGIN = "https://interpoll.endless.social"
+private const val RELAY_ORIGIN = NETWORK_RELAY
 private const val APP_LINK_HOST = "endless.social"
 private const val APP_LINK_PATH = "/auth/mobile/callback"
 private const val APP_LINK = "https://endless.social/auth/mobile/callback"
@@ -222,12 +220,11 @@ private fun requestAccount(path: String, body: JSONObject? = null, token: String
 
 @Composable
 internal fun MobileAccount(account: MobileAccountViewModel, onOpenWeb: (Uri) -> Unit, modifier: Modifier = Modifier) {
-    LaunchedEffect(account) { account.checkAvailability() }
     Column(
-        modifier.verticalScroll(rememberScrollState()).padding(18.dp),
+        modifier,
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
-        Text("Echo account", style = MaterialTheme.typography.headlineSmall)
+        Text("Email sign-in", style = MaterialTheme.typography.titleLarge)
         if (account.checking || account.busy) LinearProgressIndicator(Modifier.fillMaxWidth())
         val profile = account.profile
         when {
@@ -256,8 +253,7 @@ internal fun MobileAccount(account: MobileAccountViewModel, onOpenWeb: (Uri) -> 
             }
         }
         account.feedback?.let { Text(it) }
-        Text("Private chat still uses the device identity in your synced Echo client.")
-        EchoOutlinedButton(onClick = { onOpenWeb(echoUri("profile")) }) { Text("Open web account") }
-        TextButton(onClick = { onOpenWeb(echoUri("settings")) }) { Text("Account recovery on Echo") }
+        Text("Some polls need it. Your posts and votes always belong to the account on this phone.",
+            color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
     }
 }

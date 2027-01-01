@@ -1,0 +1,6 @@
+<resources>
+    <string name="shortcut_create">Create</string>
+    <string name="shortcut_search">Search</string>
+    <string name="shortcut_messages">Messages</string>
+    <string name="shortcut_saved">Saved</string>
+</resources>

@@ -22,6 +22,11 @@ android {
         targetSdk = 37
         versionCode = 3
         versionName = "0.3.0"
+        // Tests can point a debug build at relays on the developer's computer. See README.md.
+        val api = providers.gradleProperty("echoApi").getOrElse("https://interpoll.endless.social")
+        val graph = providers.gradleProperty("echoGraph").getOrElse("https://interpoll2.endless.social")
+        buildConfigField("String", "API_RELAY", "\"$api\"")
+        buildConfigField("String", "GRAPH_RELAY", "\"$graph\"")
     }
 
     androidResources {
@@ -59,6 +64,7 @@ android {
 
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 

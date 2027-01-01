@@ -41,7 +41,11 @@ internal class AccountKey(val privateKey: ByteArray) {
     /** `CryptoService.sign` on the web: the signature covers sha256(text). */
     fun sign(text: String): String = signHash(sha256(text.toByteArray(Charsets.UTF_8)))
 
-    fun signHash(hash: ByteArray): String = Secp256k1.signSchnorr(hash, privateKey, randomBytes(32)).hex()
+    /** Repeatable, so a record that is signed again for a retry is the same record. */
+    fun signHash(hash: ByteArray): String {
+        val mask = sha256("echo/schnorr-aux/v1".toByteArray() + privateKey + hash)
+        return Secp256k1.signSchnorr(hash, privateKey, mask).hex()
+    }
 
     companion object {
         fun generate(): AccountKey {

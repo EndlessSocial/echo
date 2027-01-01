@@ -54,7 +54,7 @@ class StagingTest {
         fun vote(poll: String, space: String, index: Long): Map<String, Any?> {
             val option = "$poll-option-$index"
             ledger.vote(signer, poll, "Q", "Option $index", listOf(option), "d", "code", System.currentTimeMillis())
-            return mapOf("target" to poll, "communityId" to space, "optionIndexes" to listOf(index))
+            return mapOf("target" to poll, "communityId" to space, "optionIndexes" to listOf(index), "optionCount" to 2)
         }
     }
 
@@ -154,6 +154,21 @@ class StagingTest {
         val restarted = Outbox(relays, ann.ledger, store, ann.dir, "d", { ann.signer }, clock = { System.currentTimeMillis() + 60_000 })
         assertTrue(restarted.run())
         assertNotNull(relays.node("$NAMESPACE/posts/" + restarted.state.value.single().recordId))
+    }
+
+    @Test
+    fun anotherAccountNeverSendsSomebodyElsesWork() = runBlocking {
+        val ann = Person("ann")
+        val bob = Person("bob")
+        val space = space(ann)
+        var current = ann.signer
+        val outbox = Outbox(relays, ann.ledger, JsonFile(File(ann.dir, "shared.json")), ann.dir, "d", { current })
+        outbox.add("post", mapOf("communityId" to space, "title" to "By Ann", "content" to ""))
+        current = bob.signer
+        assertTrue(outbox.run())
+        assertEquals(JobState.Waiting, outbox.state.value.single().state)
+        // Nobody can take over an existing space either.
+        assertEquals(JobState.Failed, bob.send("space", mapOf("name" to space.removePrefix("c-"), "displayName" to "Mine", "description" to "")).state)
     }
 
     private suspend fun ids(path: String): List<String> {

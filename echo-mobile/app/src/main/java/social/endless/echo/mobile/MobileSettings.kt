@@ -2,6 +2,8 @@ package social.endless.echo.mobile
 
 import android.content.Context
 import android.content.SharedPreferences
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -19,6 +21,7 @@ import androidx.compose.material3.LinearProgressIndicator
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.RadioButton
 import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
@@ -57,6 +60,28 @@ internal class MobileAppearance(private val preferences: SharedPreferences) {
         private set
     var forYou by mutableStateOf(preferences.getBoolean("feed-for-you", true))
         private set
+
+    var appLock by mutableStateOf(preferences.getBoolean("app-lock", false))
+        private set
+    /** Accounts whose posts and replies this person does not want to see. Kept on this phone only. */
+    var hidden by mutableStateOf(preferences.getStringSet("hidden-people", emptySet()).orEmpty().toSet())
+        private set
+
+    fun changeAppLock(enabled: Boolean) {
+        appLock = enabled
+        preferences.edit().putBoolean("app-lock", enabled).apply()
+    }
+
+    fun hide(account: String) {
+        if (account.isBlank()) return
+        hidden = hidden + account
+        preferences.edit().putStringSet("hidden-people", hidden).apply()
+    }
+
+    fun showEverybody() {
+        hidden = emptySet()
+        preferences.edit().remove("hidden-people").apply()
+    }
 
     fun setMediaPreviews(enabled: Boolean) {
         automaticMedia = enabled
@@ -160,13 +185,42 @@ internal fun MobileSettings(
             )
         }
         item {
+            val context = LocalContext.current
+            val watch = context.echo.watch
+            var notices by remember { mutableStateOf(watch.enabled && Notices.allowed(context)) }
+            val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+                watch.enabled = granted
+                notices = granted
+            }
+            Text("Notifications and privacy", style = MaterialTheme.typography.titleLarge)
+            SettingSwitch(
+                "Replies and poll results",
+                "The phone looks for news about every 30 minutes. No push company is involved.",
+                notices,
+            ) { on ->
+                if (on && !Notices.allowed(context)) ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                else { watch.enabled = on; notices = on }
+            }
+            val lock = rememberDeviceCheck("Change app lock") { appearance.changeAppLock(!appearance.appLock) }
+            val secure = remember { context.getSystemService(android.app.KeyguardManager::class.java)?.isDeviceSecure == true }
+            SettingSwitch(
+                "App lock",
+                if (secure || appearance.appLock) "Ask for your fingerprint, face or PIN when you open Echo."
+                else "Set a screen lock in Android’s settings first.",
+                appearance.appLock,
+            ) { if (secure || appearance.appLock) lock() }
+            if (appearance.hidden.isNotEmpty()) EchoOutlinedButton(onClick = appearance::showEverybody) {
+                Text("Show ${appearance.hidden.size} hidden " + if (appearance.hidden.size == 1) "person" else "people")
+            }
+        }
+        item {
             Text("Relay status", style = MaterialTheme.typography.titleLarge)
             Card(Modifier.fillMaxWidth().padding(top = 8.dp)) {
                 Column(
                     Modifier.padding(16.dp),
                     verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
-                    Text("interpoll.endless.social", style = MaterialTheme.typography.titleMedium)
+                    Text(android.net.Uri.parse(NETWORK_RELAY).host.orEmpty(), style = MaterialTheme.typography.titleMedium)
                     val result = health
                     Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
                         when {
@@ -195,10 +249,7 @@ internal fun MobileSettings(
             }
         }
         item {
-            Text("Echo account", style = MaterialTheme.typography.titleLarge)
-            EchoButton(onClick = onOpenWebSettings, modifier = Modifier.padding(top = 8.dp)) {
-                Text("Open account and recovery on Echo")
-            }
+            TextButton(onClick = onOpenWebSettings) { Text("All settings on the web") }
         }
     }
 }

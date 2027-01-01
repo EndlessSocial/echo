@@ -1,0 +1,326 @@
+package social.endless.echo.mobile
+
+import android.app.Application
+import android.content.Context
+import android.security.keystore.KeyGenParameterSpec
+import android.security.keystore.KeyProperties
+import android.util.AtomicFile
+import android.util.Base64
+import androidx.work.BackoffPolicy
+import androidx.work.Constraints
+import androidx.work.CoroutineWorker
+import androidx.work.ExistingWorkPolicy
+import androidx.work.NetworkType
+import androidx.work.OneTimeWorkRequestBuilder
+import androidx.work.WorkManager
+import androidx.work.WorkerParameters
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.launch
+import org.json.JSONObject
+import social.endless.echo.mobile.core.AccountKey
+import social.endless.echo.mobile.core.Job
+import social.endless.echo.mobile.core.JsonFile
+import social.endless.echo.mobile.core.Ledger
+import social.endless.echo.mobile.core.Outbox
+import social.endless.echo.mobile.core.PhraseBook
+import social.endless.echo.mobile.core.Receipt
+import social.endless.echo.mobile.core.RecordSigner
+import social.endless.echo.mobile.core.RelayAddresses
+import social.endless.echo.mobile.core.Relays
+import social.endless.echo.mobile.core.hex
+import social.endless.echo.mobile.core.long
+import social.endless.echo.mobile.core.randomBytes
+import social.endless.echo.mobile.core.text
+import java.io.File
+import java.security.GeneralSecurityException
+import java.security.KeyStore
+import java.util.concurrent.TimeUnit
+import javax.crypto.Cipher
+import javax.crypto.KeyGenerator
+import javax.crypto.SecretKey
+import javax.crypto.spec.GCMParameterSpec
+
+class EchoApplication : Application() {
+    internal val services by lazy { EchoServices(this) }
+
+    override fun onCreate() {
+        super.onCreate()
+        Notices.createChannels(this)
+    }
+}
+
+internal val Context.echo: EchoServices get() = (applicationContext as EchoApplication).services
+
+/** Encrypts small files with a key that never leaves the phone's Keystore. */
+internal class SealedFile(context: Context, name: String, private val alias: String) {
+    private val file = AtomicFile(File(context.noBackupFilesDir, name))
+    val exists get() = file.baseFile.exists()
+
+    private fun key(create: Boolean): SecretKey {
+        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
+        (store.getKey(alias, null) as? SecretKey)?.let { return it }
+        if (!create) throw GeneralSecurityException("The key that protects this file is gone")
+        val spec = KeyGenParameterSpec.Builder(alias, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
+            .setKeySize(256)
+            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
+            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
+            .build()
+        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
+            init(spec)
+            generateKey()
+        }
+    }
+
+    fun read(): ByteArray? {
+        if (!exists) return null
+        val stored = JSONObject(file.readFully().toString(Charsets.UTF_8))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key(create = false),
+            GCMParameterSpec(128, Base64.decode(stored.getString("iv"), Base64.NO_WRAP)))
+        return cipher.doFinal(Base64.decode(stored.getString("body"), Base64.NO_WRAP))
+    }
+
+    fun write(content: ByteArray) {
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
+        val body = cipher.doFinal(content)
+        val sealed = JSONObject().put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
+            .put("body", Base64.encodeToString(body, Base64.NO_WRAP))
+        val stream = file.startWrite()
+        try {
+            stream.write(sealed.toString().toByteArray(Charsets.UTF_8))
+            file.finishWrite(stream)
+        } catch (error: Exception) {
+            file.failWrite(stream)
+            throw error
+        }
+    }
+}
+
+internal data class EchoProfile(
+    val displayName: String = "",
+    val bio: String = "",
+    /** Posts carry the name only when the person asked for that. Otherwise every item gets a pseudonym. */
+    val showName: Boolean = false,
+)
+
+/** Everything that acts for the person using this phone. One instance lives as long as the process. */
+internal class EchoServices(private val app: Application) {
+    val scope = CoroutineScope(SupervisorJob() + Dispatchers.Default)
+    val relays = Relays(RelayAddresses(NETWORK_RELAY, GRAPH_RELAY))
+    private val preferences = app.getSharedPreferences("echo-person", Context.MODE_PRIVATE)
+    private val private = app.noBackupFilesDir
+    val photos = File(private, "outgoing-photos").apply { mkdirs() }
+
+    private val sealedKey = SealedFile(app, "account-v1.json", "echo-mobile-account-v1")
+    /** True when an account exists but this phone can no longer read it. Only a recovery phrase helps then. */
+    var accountUnreadable = false
+        private set
+    private val accountState = MutableStateFlow(readAccount())
+    val account: StateFlow<AccountKey?> = accountState
+    val accountId: String? get() = accountState.value?.publicKey
+
+    val phrases by lazy {
+        PhraseBook(app.assets.open("bip39-english.txt").bufferedReader().use { it.readText() }.trim().split("\n"))
+    }
+
+    private val deviceId: String = preferences.getString("device", null)
+        ?: randomBytes(32).hex().also { preferences.edit().putString("device", it).apply() }
+
+    val ledger = Ledger(JsonFile(File(private, "votes-v1.json")))
+    val outbox = Outbox(relays, ledger, JsonFile(File(private, "outbox-v1.json")), photos, deviceId, ::signer)
+    val watch = ReplyWatch(app, this, JsonFile(File(private, "watch-v1.json")))
+
+    private val profileFile = JsonFile(File(private, "profile-v1.json"))
+    private val profileState = MutableStateFlow(profileFile.read()?.let {
+        EchoProfile(it.text("displayName"), it.text("bio"), it["showName"] == true)
+    } ?: EchoProfile())
+    val profile: StateFlow<EchoProfile> = profileState
+
+    private val reactionState = MutableStateFlow(
+        app.getSharedPreferences("my-reactions", 0).all.mapNotNull { (id, value) -> (value as? String)?.let { id to it } }.toMap(),
+    )
+    val reactions: StateFlow<Map<String, String>> = reactionState
+
+    private val receiptState = MutableStateFlow(ledger.receipts)
+    val receipts: StateFlow<List<Receipt>> = receiptState
+
+    init {
+        scope.launch {
+            outbox.state.collect { jobs ->
+                // A refused vote takes its receipt back.
+                receiptState.value = ledger.receipts
+                watch.remember(jobs)
+            }
+        }
+    }
+
+    private fun readAccount(): AccountKey? = try {
+        sealedKey.read()?.let(::AccountKey)
+    } catch (_: Exception) {
+        accountUnreadable = true
+        null
+    }
+
+    fun signer(): RecordSigner? = accountState.value?.let(::RecordSigner)
+
+    /** The account, created on first use. Never replaces an account that exists but cannot be read. */
+    @Synchronized
+    fun requireAccount(): AccountKey {
+        accountState.value?.let { return it }
+        if (accountUnreadable) throw GeneralSecurityException("Restore your account with its recovery phrase first")
+        return AccountKey.generate().also {
+            sealedKey.write(it.privateKey)
+            accountState.value = it
+        }
+    }
+
+    /** Switches to the account a recovery phrase stands for. Returns false when the phrase is not valid. */
+    @Synchronized
+    fun restoreAccount(phrase: String): Boolean {
+        val bytes = phrases.decode(phrase)?.takeIf(AccountKey::isValid) ?: return false
+        sealedKey.write(bytes)
+        accountUnreadable = false
+        preferences.edit().putBoolean("phrase-saved", true).apply()
+        accountState.value = AccountKey(bytes)
+        scope.launch { loadProfile() }
+        return true
+    }
+
+    var phraseSaved: Boolean
+        get() = preferences.getBoolean("phrase-saved", false)
+        set(value) = preferences.edit().putBoolean("phrase-saved", value).apply()
+
+    private suspend fun loadProfile() {
+        val stored = try {
+            relays.node("v5/users/" + (accountId ?: return))
+        } catch (_: java.io.IOException) {
+            null
+        } ?: return
+        store(EchoProfile(
+            stored.text("customUsername").ifBlank { stored.text("displayName") }.takeIf { !it.startsWith("User ") }.orEmpty(),
+            stored.text("bio"), stored["showRealName"] == true,
+        ))
+    }
+
+    private fun store(profile: EchoProfile) {
+        profileFile.write(mapOf("displayName" to profile.displayName, "bio" to profile.bio, "showName" to profile.showName))
+        profileState.value = profile
+    }
+
+    /** Name to put on new items, or empty for a pseudonym. */
+    private fun publicName(): String = profileState.value.let { if (it.showName) it.displayName.trim() else "" }
+
+    private fun submit(kind: String, input: Map<String, Any?>): Job {
+        requireAccount()
+        return outbox.add(kind, input).also { sendNow() }
+    }
+
+    /** Sends straight away while the app is open, and leaves a background job in case that does not finish. */
+    fun sendNow() {
+        OutboxWorker.schedule(app)
+        scope.launch { outbox.run() }
+    }
+
+    fun sendNowIfNeeded() {
+        if (outbox.unfinished) sendNow()
+    }
+
+    fun retry(job: Job) {
+        outbox.retry(job.id)
+        sendNow()
+    }
+
+    fun publishPost(space: String, title: String, content: String, tags: List<String>, photoNames: List<String>): Job =
+        submit("post", mapOf("communityId" to space, "title" to title, "content" to content, "tags" to tags,
+            "photos" to photoNames, "publicName" to publicName()))
+
+    fun publishPoll(
+        space: String, question: String, description: String, options: List<String>, durationMillis: Long,
+        multiple: Boolean, resultsFirst: Boolean,
+    ): Job = submit("poll", mapOf("communityId" to space, "question" to question, "description" to description,
+        "options" to options, "duration" to durationMillis, "multiple" to multiple, "resultsFirst" to resultsFirst,
+        "publicName" to publicName()))
+
+    fun comment(target: FeedEntry, content: String, parentId: String?): Job =
+        submit("comment", mapOf("target" to target.id, "title" to target.title, "communityId" to target.communityId.orEmpty(),
+            "content" to content, "parentId" to parentId, "publicName" to publicName()))
+
+    fun editComment(id: String, content: String): Job = submit("edit", mapOf("target" to id, "content" to content))
+    fun deleteComment(id: String): Job = submit("delete", mapOf("target" to id))
+
+    fun react(id: String, targetType: String, value: String) {
+        val next = if (reactionState.value[id] == value) "none" else value
+        val store = app.getSharedPreferences("my-reactions", 0).edit()
+        if (next == "none") store.remove(id) else store.putString(id, next)
+        store.apply()
+        reactionState.value = if (next == "none") reactionState.value - id else reactionState.value + (id to next)
+        submit("react", mapOf("target" to id, "targetType" to targetType, "value" to next))
+    }
+
+    /** Returns the receipt, or null when this phone already voted in the poll. */
+    fun vote(poll: FeedEntry, indexes: List<Int>): Receipt? {
+        requireAccount()
+        val choice = indexes.joinToString(", ") { poll.options[it] }
+        val (_, receipt) = ledger.vote(
+            checkNotNull(signer()), poll.id, poll.title, choice, indexes.map { poll.optionIds[it] }, deviceId,
+            phrases.encode(randomBytes(16)), System.currentTimeMillis(),
+        ) ?: return null
+        receiptState.value = ledger.receipts
+        submit("vote", mapOf("target" to poll.id, "title" to poll.title, "communityId" to poll.communityId.orEmpty(),
+            "optionIndexes" to indexes.map(Int::toLong), "optionCount" to poll.options.size, "work" to (poll.voting == Voting.Work), "expiresAt" to poll.expiresAt))
+        return receipt
+    }
+
+    fun createSpace(name: String, displayName: String, description: String, rules: List<String>, category: String): Job =
+        submit("space", mapOf("name" to name, "displayName" to displayName, "description" to description,
+            "rules" to rules, "category" to category))
+
+    fun saveProfile(profile: EchoProfile) {
+        val id = requireAccount().publicKey
+        store(profile)
+        val short = id.take(8)
+        val name = profile.displayName.trim()
+        scope.launch {
+            // Keep what other devices of this account wrote, such as an avatar.
+            val existing = try {
+                relays.node("v5/users/$id")
+            } catch (_: java.io.IOException) {
+                null
+            }.orEmpty().filterKeys { it !in setOf("_", "_sig", "_pub", "_hash") }.filterValues { it is String || it is Number || it is Boolean }
+            submit("profile", existing + buildMap {
+                put("id", id)
+                put("publicKey", id)
+                put("username", existing.text("username").ifBlank { "user_$short" })
+                put("displayName", name.ifEmpty { "User $short" })
+                put("customUsername", name)
+                put("bio", profile.bio.trim())
+                put("showRealName", profile.showName)
+                put("createdAt", existing.long("createdAt").takeIf { it > 0 } ?: System.currentTimeMillis())
+                put("deviceId", existing.text("deviceId").ifBlank { deviceId })
+                listOf("karma", "postCount", "commentCount").forEach { put(it, existing.long(it)) }
+            })
+        }
+    }
+}
+
+/** Finishes sending when the app is closed or the phone was offline. */
+class OutboxWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result =
+        if (applicationContext.echo.outbox.run()) Result.success() else Result.retry()
+
+    companion object {
+        fun schedule(context: Context) {
+            val request = OneTimeWorkRequestBuilder<OutboxWorker>()
+                .setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED))
+                .setInitialDelay(20, TimeUnit.SECONDS)
+                .setBackoffCriteria(BackoffPolicy.EXPONENTIAL, 30, TimeUnit.SECONDS)
+                .build()
+            WorkManager.getInstance(context).enqueueUniqueWork("outbox", ExistingWorkPolicy.REPLACE, request)
+        }
+    }
+}

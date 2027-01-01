@@ -1,0 +1,22 @@
+<shortcuts xmlns:android="http://schemas.android.com/apk/res/android">
+    <shortcut android:shortcutId="create" android:enabled="true" android:icon="@drawable/ic_create"
+        android:shortcutShortLabel="@string/shortcut_create">
+        <intent android:action="android.intent.action.VIEW" android:data="https://endless.social/app/create"
+            android:targetPackage="social.endless.echo.mobile" android:targetClass="social.endless.echo.mobile.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="search" android:enabled="true" android:icon="@drawable/ic_search"
+        android:shortcutShortLabel="@string/shortcut_search">
+        <intent android:action="android.intent.action.VIEW" android:data="https://endless.social/app/search"
+            android:targetPackage="social.endless.echo.mobile" android:targetClass="social.endless.echo.mobile.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="messages" android:enabled="true" android:icon="@drawable/ic_messages"
+        android:shortcutShortLabel="@string/shortcut_messages">
+        <intent android:action="android.intent.action.VIEW" android:data="https://endless.social/app/messages"
+            android:targetPackage="social.endless.echo.mobile" android:targetClass="social.endless.echo.mobile.MainActivity" />
+    </shortcut>
+    <shortcut android:shortcutId="saved" android:enabled="true" android:icon="@drawable/ic_saved"
+        android:shortcutShortLabel="@string/shortcut_saved">
+        <intent android:action="android.intent.action.VIEW" android:data="https://endless.social/app/saved"
+            android:targetPackage="social.endless.echo.mobile" android:targetClass="social.endless.echo.mobile.MainActivity" />
+    </shortcut>
+</shortcuts>

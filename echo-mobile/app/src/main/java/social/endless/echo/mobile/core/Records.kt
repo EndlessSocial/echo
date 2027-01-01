@@ -16,8 +16,8 @@ internal class SignedRecord(
     val id: String,
     val fields: Map<String, Any>,
     val puts: List<Graph>,
-    /** Souls the relay must hold before the item counts as published. */
-    val souls: List<String>,
+    /** What the relay must hold before the item counts as published: node, then the fields to compare. */
+    val expected: Map<String, Map<String, Any>>,
 )
 
 private const val ID_CHARS = "abcdefghijklmnopqrstuvwxyz0123456789"
@@ -102,7 +102,8 @@ internal class RecordSigner(private val key: AccountKey) {
         fields["canonVersion"] = 2L
         val soul = "$NAMESPACE/posts/$id"
         val spaceSoul = "$NAMESPACE/communities/$communityId/posts/$id"
-        return SignedRecord(id, fields, listOf(graphOf(soul, fields), graphOf(spaceSoul, fields)), listOf(soul, spaceSoul))
+        val proof = fields.filterKeys { it == "authorPubkey" || it == "contentSignature" }
+        return SignedRecord(id, fields, listOf(graphOf(soul, fields), graphOf(spaceSoul, fields)), mapOf(soul to proof, spaceSoul to proof))
     }
 
     fun poll(id: String, draft: PollDraft, authorName: String, showRealName: Boolean, createdAt: Long): SignedRecord {
@@ -138,8 +139,12 @@ internal class RecordSigner(private val key: AccountKey) {
         }
         val soul = "$NAMESPACE/polls/$id"
         val spaceSoul = "$NAMESPACE/communities/${draft.communityId}/polls/$id"
-        return SignedRecord(id, fields, listOf(copy(soul), copy(spaceSoul)),
-            listOf(soul, spaceSoul, "$soul/options/${options.lastIndex}", "$spaceSoul/options/${options.lastIndex}"))
+        val proof = fields.filterKeys { it == "authorPubkey" || it == "contentSignature" }
+        val option = mapOf<String, Any>("id" to options.last().first)
+        return SignedRecord(id, fields, listOf(copy(soul), copy(spaceSoul)), mapOf(
+            soul to proof, spaceSoul to proof,
+            "$soul/options/${options.lastIndex}" to option, "$spaceSoul/options/${options.lastIndex}" to option,
+        ))
     }
 
     fun comment(
@@ -193,7 +198,8 @@ internal class RecordSigner(private val key: AccountKey) {
         val index = commentIndexSoul(c.postId) + "/" + c.id
         val entry = linkedMapOf<String, Any>("commentId" to c.id, "createdAt" to c.createdAt)
         c.parentId?.let { entry["parentId"] = it }
-        return SignedRecord(c.id, fields, listOf(graphOf(soul, fields), graphOf(index, entry)), listOf(soul, index))
+        return SignedRecord(c.id, fields, listOf(graphOf(soul, fields), graphOf(index, entry)),
+            mapOf(soul to fields.filterKeys { it == "authorPubkey" || it == "contentSignature" || it == "editSignature" }, index to mapOf("commentId" to c.id)))
     }
 
     fun space(name: String, displayName: String, description: String, rules: List<String>, category: String?, createdAt: Long): SignedRecord {
@@ -212,7 +218,7 @@ internal class RecordSigner(private val key: AccountKey) {
         val soul = "$NAMESPACE/communities/$id"
         val puts = mutableListOf(graphOf(soul, fields))
         if (rules.isNotEmpty()) puts += graphOf("$soul/rules", rules.withIndex().associate { "${it.index}" to it.value })
-        return SignedRecord(id, fields, puts, listOf(soul))
+        return SignedRecord(id, fields, puts, mapOf(soul to mapOf("creatorPubkey" to accountId)))
     }
 
     /** `signProfile` in userService.ts. */
@@ -223,7 +229,7 @@ internal class RecordSigner(private val key: AccountKey) {
         signed["_pub"] = accountId
         signed["_hash"] = sha256Hex(canonical)
         val soul = "$NAMESPACE/users/$accountId"
-        return SignedRecord(accountId, signed, listOf(graphOf(soul, signed)), listOf(soul))
+        return SignedRecord(accountId, signed, listOf(graphOf(soul, signed)), mapOf(soul to mapOf("_hash" to sha256Hex(canonical))))
     }
 
     /** A like, dislike, cleared reaction or view: shared-validation/engagement.js. */

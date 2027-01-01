@@ -101,13 +101,14 @@ internal class Relays(private val addresses: RelayAddresses) {
         }
     }
 
-    /** True once the graph relay has stored every soul. It writes with a short delay. */
-    suspend fun holds(souls: List<String>, attempts: Int = 6): Boolean {
-        souls.forEach { soul ->
+    /** True once the graph relay has stored every node with these values. It writes with a short delay. */
+    suspend fun holds(expected: Map<String, Map<String, Any>>, attempts: Int = 6): Boolean {
+        expected.forEach { (soul, fields) ->
             var found = false
             for (attempt in 0 until attempts) {
                 if (attempt > 0) delay(400L * attempt)
-                if (node(soul) != null) {
+                val stored = node(soul)
+                if (stored != null && fields.all { (key, value) -> stored[key] == value }) {
                     found = true
                     break
                 }

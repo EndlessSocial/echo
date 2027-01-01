@@ -3,6 +3,7 @@ package social.endless.echo.mobile.core
 import social.endless.echo.mobile.generatePseudonym
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.runInterruptible
@@ -27,6 +28,8 @@ internal data class Job(
     /** Id and time the signed record carries. Kept so that a retry repeats the same record. */
     val recordId: String = "",
     val recordAt: Long = 0,
+    /** Account that did this. Switching accounts must never sign one person's words as another. */
+    val account: String = "",
 ) {
     val target get() = input.text("target")
 }
@@ -55,7 +58,7 @@ internal class Outbox(
             fields.text("id"), fields.text("kind"), fields.obj("input").orEmpty(), fields.long("createdAt"),
             if (stored == JobState.Sending) JobState.Waiting else stored,
             fields.long("attempts").toInt(), fields.long("nextAt"), fields.text("error"),
-            fields.text("recordId"), fields.long("recordAt"),
+            fields.text("recordId"), fields.long("recordAt"), fields.text("account"),
         )
     }
 
@@ -64,7 +67,7 @@ internal class Outbox(
         file.write(mapOf("jobs" to next.map { job ->
             mapOf("id" to job.id, "kind" to job.kind, "input" to job.input, "createdAt" to job.createdAt,
                 "state" to job.state.name, "attempts" to job.attempts, "nextAt" to job.nextAt, "error" to job.error,
-                "recordId" to job.recordId, "recordAt" to job.recordAt)
+                "recordId" to job.recordId, "recordAt" to job.recordAt, "account" to job.account)
         }))
         jobs.value = next
     }
@@ -73,12 +76,13 @@ internal class Outbox(
 
     fun add(kind: String, input: Map<String, Any?>): Job {
         val now = clock()
-        val job = Job("job-$now-" + randomId(), kind, input, now)
+        val account = checkNotNull(signer()) { "No account" }.accountId
+        val job = Job("job-$now-" + randomId(), kind, input, now, account = account)
         update { list ->
             // Only the latest like, profile or comment text matters, so replace one that has not left yet.
             val replaced = when (kind) {
-                "react", "edit" -> list.filterNot { it.kind == kind && it.target == job.target && it.state != JobState.Sending }
-                "profile" -> list.filterNot { it.kind == kind && it.state != JobState.Sending }
+                "react", "edit" -> list.filterNot { it.kind == kind && it.target == job.target && it.account == account && it.state != JobState.Sending }
+                "profile" -> list.filterNot { it.kind == kind && it.account == account && it.state != JobState.Sending }
                 else -> list
             }
             replaced.filterNot { it.state == JobState.Sent && now - it.createdAt > KEEP_SENT_MILLIS } + job
@@ -100,14 +104,17 @@ internal class Outbox(
     }
 
     /** True while something still has to be sent. */
-    val unfinished get() = jobs.value.any { it.state == JobState.Waiting || it.state == JobState.Sending }
+    val unfinished: Boolean get() {
+        val account = signer()?.accountId
+        return jobs.value.any { it.account == account && (it.state == JobState.Waiting || it.state == JobState.Sending) }
+    }
 
     /** Sends what is due. Returns true when nothing is left waiting. */
-    suspend fun run(force: Boolean = false): Boolean = running.withLock {
+    suspend fun run(): Boolean = running.withLock {
         val key = signer() ?: return@withLock !unfinished
         while (true) {
             val now = clock()
-            val job = jobs.value.firstOrNull { it.state == JobState.Waiting && (force && it.attempts == 0 || it.nextAt <= now) } ?: break
+            val job = jobs.value.firstOrNull { it.state == JobState.Waiting && it.account == key.accountId && it.nextAt <= now } ?: break
             var current = job.copy(state = JobState.Sending)
             replace(current)
             val result = try {
@@ -143,7 +150,8 @@ internal class Outbox(
             "post", "poll", "comment", "space" -> {
                 var current = job
                 val fresh = clock() - job.recordAt < STAMP_LIFETIME_MILLIS
-                if (job.recordId.isNotEmpty() && relays.holds(mainSouls(job), attempts = 1)) return finish(key, job)
+                // An earlier attempt may have arrived without this phone hearing about it.
+                if (job.recordId.isNotEmpty() && relays.holds(compute { record(key, job) }.expected, attempts = 1)) return finish(key, job)
                 if (job.recordId.isEmpty() || !fresh) {
                     val now = clock()
                     val id = when (job.kind) {
@@ -151,21 +159,24 @@ internal class Outbox(
                         "space" -> "c-" + input.text("name")
                         else -> "${job.kind}-$now-" + randomId()
                     }
-                    if (job.kind == "space" && relays.node("$NAMESPACE/communities/$id") != null) {
-                        throw RefusedException("A space with this name already exists.")
-                    }
                     current = job.copy(recordId = id, recordAt = now)
                     save(current)
+                }
+                if (job.kind == "space") {
+                    val owner = relays.node("$NAMESPACE/communities/${current.recordId}")
+                    if (owner != null && owner.text("creatorPubkey") != key.accountId) throw RefusedException("A space with this name already exists.")
                 }
                 val record = compute { record(key, current) }
                 if (job.kind == "post") relays.put(photoGraphs(current))
                 relays.put(record.puts)
-                if (!relays.holds(record.souls)) throw IOException("The relay did not store this yet")
+                if (!relays.holds(record.expected)) throw IOException("The relay did not store this yet")
                 finish(key, current)
             }
             "edit", "delete" -> {
                 val stored = relays.node("$NAMESPACE/comments/${job.target}") ?: throw RefusedException("This comment no longer exists.")
-                if (stored.text("authorPubkey") != key.accountId) throw RefusedException("Only its author can change this comment.")
+                // Everything signed again below comes from the relay, so it has to be this person's own words.
+                if (stored.text("id") != job.target || stored.text("authorPubkey") != key.accountId ||
+                    commentSignature(stored) != SignatureState.Verified) throw RefusedException("Only its author can change this comment.")
                 val original = CommentFields(
                     job.target, stored.text("postId"), stored.text("communityId"), stored.text("authorId"),
                     stored.text("authorName"), stored["authorShowRealName"] == true, stored.text("content"),
@@ -174,12 +185,7 @@ internal class Outbox(
                 val at = maxOf(clock(), stored.long("editedAt") + 1)
                 val record = if (job.kind == "edit") key.editedComment(original, input.text("content"), at) else key.deletedComment(original, at)
                 relays.put(record.puts.take(1))
-                val expected = record.fields["content"]
-                repeat(6) { attempt ->
-                    kotlinx.coroutines.delay(300L * (attempt + 1))
-                    if (relays.node(record.souls.first())?.get("content") == expected) return
-                }
-                throw IOException("The relay did not store this yet")
+                if (!relays.holds(record.expected)) throw IOException("The relay did not store this yet")
             }
             "react" -> {
                 val action = key.engagement("reaction", input.text("targetType"), job.target, input.text("value"), clock())
@@ -189,7 +195,7 @@ internal class Outbox(
             "profile" -> {
                 val record = key.profile(profileFields(input))
                 relays.put(record.puts)
-                if (!relays.holds(record.souls)) throw IOException("The relay did not store this yet")
+                if (!relays.holds(record.expected)) throw IOException("The relay did not store this yet")
             }
             else -> throw RefusedException("Unknown action")
         }
@@ -201,17 +207,6 @@ internal class Outbox(
         if (reply.status == 429) throw BusyException()
         if (reply.status == 409 || reply.status >= 500) throw IOException(reply.error)
         throw RefusedException(reply.error)
-    }
-
-    private fun mainSouls(job: Job): List<String> {
-        val id = job.recordId
-        val space = job.input.text("communityId")
-        return when (job.kind) {
-            "post" -> listOf("$NAMESPACE/posts/$id", "$NAMESPACE/communities/$space/posts/$id")
-            "poll" -> listOf("$NAMESPACE/polls/$id", "$NAMESPACE/communities/$space/polls/$id")
-            "comment" -> listOf("$NAMESPACE/comments/$id", commentIndexSoul(job.target) + "/$id")
-            else -> listOf("$NAMESPACE/communities/$id")
-        }
     }
 
     private fun record(key: RecordSigner, job: Job): SignedRecord {
@@ -254,7 +249,7 @@ internal class Outbox(
             "poll" -> {
                 // The relay learns the voting rules from the stored poll, which its database gets a moment later.
                 for (wait in listOf(0L, 1_500L, 5_000L)) {
-                    kotlinx.coroutines.delay(wait)
+                    delay(wait)
                     val request = compute { key.seal(linkedMapOf("type" to "poll-policy", "pollId" to job.recordId, "requireLogin" to false), 18, clock()) }
                     try {
                         if (relays.post("/api/poll-policy", request).ok) break
@@ -298,32 +293,43 @@ internal class Outbox(
 
         val indexes = (job.input["optionIndexes"] as? List<*>).orEmpty().filterIsInstance<Long>()
         val account = key.accountId
-        val copies = listOf(root) + if (space.isEmpty()) emptyList() else listOf("$NAMESPACE/communities/$space/polls/$pollId")
-        // Everybody writes only their own voter entry, so votes sent at the same time do not clash.
-        val voters = copies.flatMap { copy ->
-            indexes.map { index ->
-                val option = "$copy/options/$index"
-                mapOf(option to mapOf("voters" to Link("$option/voters")), "$option/voters" to mapOf(account to true))
+        val entries = (0 until maxOf(job.input.long("optionCount"), (indexes.maxOrNull() ?: 0) + 1))
+            .associateWith { relays.node("$root/options/$it/voters")?.get(account) == true }
+        if (entries.any { (index, voted) -> voted && index !in indexes }) {
+            throw RefusedException("You already voted for something else in this poll.")
+        }
+        if (!counted && token.isNotEmpty()) {
+            val confirm = relays.post("/api/vote-confirm", compute {
+                key.seal(linkedMapOf<String, Any?>("type" to "vote-confirm") + base + ("reservationToken" to token), 18, clock())
+            })
+            if (confirm.status == 401 || confirm.status == 403) throw RefusedException(confirm.error)
+            if (!confirm.ok && !confirm.error.contains("already", ignoreCase = true)) {
+                // The reservation is gone, so the next attempt has to ask for a new one.
+                save(job.copy(recordId = ""))
+                throw IOException(confirm.error)
             }
         }
-        val already = indexes.all { relays.node("$root/options/$it/voters")?.get(account) == true }
-        if (!already) {
-            val totals = indexes.associateWith { (relays.node("$root/options/$it") ?: emptyMap()).long("votes") + 1 }
-            relays.put(voters)
-            if (!relays.holds(indexes.map { "$root/options/$it/voters" })) throw IOException("The relay did not store this yet")
-            val total = poll.long("totalVotes") + indexes.size
+        val missing = indexes.filterNot { entries[it] == true }
+        if (missing.isNotEmpty()) {
+            val copies = listOf(root) + if (space.isEmpty()) emptyList() else listOf("$NAMESPACE/communities/$space/polls/$pollId")
+            val totals = missing.associateWith { (relays.node("$root/options/$it") ?: emptyMap()).long("votes") + 1 }
+            // Everybody writes only their own voter entry, so votes sent at the same time do not clash.
+            relays.put(copies.flatMap { copy ->
+                missing.map { index ->
+                    val option = "$copy/options/$index"
+                    mapOf(option to mapOf("voters" to Link("$option/voters")), "$option/voters" to mapOf(account to true))
+                }
+            })
+            if (!relays.holds(missing.associate { "$root/options/$it/voters" to mapOf(account to true) })) {
+                throw IOException("The relay did not store this yet")
+            }
+            val total = poll.long("totalVotes") + missing.size
             relays.put(copies.map { copy ->
                 LinkedHashMap<String, Map<String, Any>>().apply {
                     put(copy, mapOf("totalVotes" to total))
                     totals.forEach { (index, votes) -> put("$copy/options/$index", mapOf("votes" to votes)) }
                 }
             })
-        }
-        if (token.isNotEmpty()) {
-            val confirm = relays.post("/api/vote-confirm", compute {
-                key.seal(linkedMapOf<String, Any?>("type" to "vote-confirm") + base + ("reservationToken" to token), 18, clock())
-            })
-            if (!confirm.ok && !confirm.error.contains("already", ignoreCase = true) && confirm.status >= 500) throw IOException(confirm.error)
         }
         val event = compute {
             key.voteEvent(pollId, receipt.choice, receipt.optionIds.singleOrNull(), deviceId, job.input["work"] == true, clock())
