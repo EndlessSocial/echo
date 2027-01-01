@@ -66,6 +66,10 @@ jobs:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+          cache: npm
       - uses: actions/setup-java@v4
         with:
           distribution: temurin
@@ -74,9 +78,15 @@ jobs:
       - uses: android-actions/setup-android@v3
         with:
           packages: 'platform-tools platforms;android-37.0 build-tools;36.0.0'
+      # The tests exchange messages with the web client's own encryption code, and the relays' own
+      # validators then check what Android signs.
+      - run: npm ci
       # Without the release keystore this produces an unsigned APK, which still proves that the
       # minified build works.
       - run: bash android/gradlew -p echo-mobile :app:testDebugUnitTest :app:lintRelease :app:assembleRelease --no-daemon
+        env:
+          ECHO_WEB_PEER: '1'
+      - run: node echo-mobile/tools/check-records.mjs
       - uses: actions/upload-artifact@v4
         with:
           name: echo-mobile-release-${{ github.sha }}

@@ -2,18 +2,73 @@ package social.endless.echo.mobile
 
 import android.net.Uri
 import org.json.JSONArray
+import kotlinx.coroutines.async
+import kotlinx.coroutines.awaitAll
+import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import social.endless.echo.mobile.core.NAMESPACE
+import social.endless.echo.mobile.core.SpaceCrypto
+import social.endless.echo.mobile.core.long
+import social.endless.echo.mobile.core.text
 import org.json.JSONObject
 import java.util.Locale
 
 private const val FEED_PAGE_SIZE = 25
 
-internal fun fetchFeed(before: Long?, communityId: String? = null, limit: Int = FEED_PAGE_SIZE): FeedState {
+/** [services] holds the keys of private spaces. Without it, or outside them, encrypted items are left out. */
+internal suspend fun fetchFeed(before: Long?, communityId: String? = null, limit: Int = FEED_PAGE_SIZE, services: EchoServices? = null): FeedState {
     val cursor = before?.let { "&before=$it" }.orEmpty()
     val scope = communityId?.let { "&communityIds=${Uri.encode(it)}" }.orEmpty()
-    return parseFeed(relayJson("/api/feed?limit=$limit&dataVersion=v4$cursor$scope"), before)
+    val response = relayJson("/api/feed?limit=$limit&dataVersion=$NAMESPACE$cursor$scope")
+    val key = communityId?.let { services?.vault?.value?.key(it) }
+    if (services == null || key == null) return parseFeed(response, before)
+    val missing = unlockFeed(response, communityId, key) { services.relays.node(it) }
+    return parseFeed(response, before, sealed = true).copy(unreadable = missing)
 }
 
-internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
+/**
+ * Puts the text of a private space's items into [response]. The feed only names them; the ciphertext is in the graph.
+ * Whatever does not prove that a member wrote it stays marked as encrypted. Returns how many those are.
+ */
+internal suspend fun unlockFeed(response: JSONObject, space: String, key: ByteArray, node: suspend (String) -> Map<String, Any?>?): Int = coroutineScope {
+    val rows = response.getJSONArray("items")
+    val slots = Semaphore(6)
+    List(rows.length()) { rows.optJSONObject(it) }.filterNotNull().map { row ->
+        async {
+            val data = row.optJSONObject("data") ?: return@async 0
+            val id = data.optString("id")
+            val poll = row.optString("type") == "poll"
+            val stored = slots.withPermit { node("$NAMESPACE/" + (if (poll) "polls/" else "posts/") + id) }
+            val opened = stored?.takeIf { it.text("id") == id && it.text("communityId") == space && it["isEncrypted"] == true }?.let { fields ->
+                if (!poll) SpaceCrypto.openPost(fields, key)?.also { post ->
+                    listOf("title", "content", "authorId", "authorName", "authorShowRealName", "imageIPFS", "imageCids").forEach { data.put(it, post[it] ?: "") }
+                } else {
+                    val options = data.optJSONArray("options") ?: JSONArray()
+                    val counted = List(options.length()) { options.getJSONObject(it) }.map { mapOf("id" to it.optString("id"), "votes" to it.opt("votes")) }
+                    SpaceCrypto.openPoll(fields, counted, key)?.also { (shown, texts) ->
+                        listOf("question", "description", "authorName").forEach { data.put(it, shown.text(it)) }
+                        data.put("options", JSONArray(texts.sortedBy { it.text("id").substringAfterLast('-').toIntOrNull() }.map { JSONObject(it) }))
+                    }?.first
+                }
+            }
+            if (opened != null) {
+                // Only counters may come from the relay. Anything else it could make up, such as a video or an author.
+                listOf("videoCID", "videoThumbnailCID", "videoDuration", "videoSize", "tags", "category", "imageThumbnail").forEach(data::remove)
+                listOf("authorId", "createdAt", "communityId").forEach { data.put(it, opened[it]) }
+                if (poll) {
+                    data.put("expiresAt", opened.long("expiresAt"))
+                    listOf("allowMultipleChoices", "showResultsBeforeVoting", "authorShowRealName", "requireLogin").forEach { data.put(it, opened[it] == true) }
+                    data.put("voteTrustPolicy", (opened["voteTrustPolicy"] as? String)?.let { text -> runCatching { JSONObject(text) }.getOrNull() } ?: JSONObject.NULL)
+                }
+            }
+            data.put("isEncrypted", opened == null)
+            if (opened == null) 1 else 0
+        }
+    }.awaitAll().sum()
+}
+
+internal fun parseFeed(response: JSONObject, before: Long? = null, sealed: Boolean = false): FeedState {
     val rows = response.getJSONArray("items")
     val entries = buildList {
         for (index in 0 until rows.length()) {
@@ -29,10 +84,14 @@ internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
             val body = data.optString(if (isPoll) "description" else "content")
             if (id.isBlank() || (title.isBlank() && body.isBlank())) continue
             val options = data.optJSONArray("options")
-            val trustTier = data.optJSONObject("voteTrustPolicy")?.optString("requiredTier")
-            val resultAllowed = isPoll && trustTier in listOf("open", "anonymous") && data.opt("locked") == false &&
+            // Most polls carry no policy, which the web treats as open to everybody.
+            val trustTier = data.optJSONObject("voteTrustPolicy")?.optString("requiredTier") ?: "open"
+            val open = trustTier == "open" || trustTier == "anonymous"
+            val locked = data.opt("locked") == true
+            val resultAllowed = isPoll && open && !locked &&
                 (data.opt("showResultsBeforeVoting") == true || data.opt("isExpired") == true)
-            val tallies = if (resultAllowed && options != null) buildList {
+            // Counts are kept even when they must stay hidden, so they can be shown right after voting.
+            val counted = if (isPoll && open && !locked && options != null) buildList {
                 for (position in 0 until options.length()) {
                     val option = options.optJSONObject(position) ?: continue
                     val label = option.optString("text")
@@ -40,6 +99,10 @@ internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
                     if (label.isNotBlank() && votes >= 0) add(PollTally(label, votes))
                 }
             }.takeIf { it.size == options.length() && it.isNotEmpty() } else null
+            val tallies = counted.takeIf { resultAllowed }
+            val optionIds = if (options == null) emptyList() else List(options.length()) {
+                options.optJSONObject(it)?.optString("id").orEmpty()
+            }
             add(
                 FeedEntry(
                     key = "$kind:$id",
@@ -49,6 +112,7 @@ internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
                     body = body,
                     author = authorLabel(data, id),
                     authorIsPublic = data.opt("authorShowRealName") == true,
+                    sealed = sealed,
                     tags = readTags(data.opt("tags")),
                     imageCids = if (isPoll) emptyList() else readImageCids(data),
                     videoCid = if (isPoll) null else mediaCid(data.opt("videoCID")),
@@ -60,6 +124,17 @@ internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
                     communityId = (data.opt("communityId") as? String)?.takeIf(String::isNotBlank),
                     createdAt = row.optLong("createdAt"),
                     views = data.optLong("viewCount", -1).takeIf { it >= 0 },
+                    authorId = (data.opt("authorId") as? String).orEmpty(),
+                    optionIds = optionIds,
+                    resultsAfterVoting = counted,
+                    voting = when {
+                        !isPoll -> Voting.None
+                        optionIds.isEmpty() || optionIds.any(String::isBlank) -> Voting.Web
+                        data.opt("requireLogin") == true || locked -> Voting.Web
+                        open -> Voting.Open
+                        trustTier == "pow" -> Voting.Work
+                        else -> Voting.Web
+                    },
                     videoPosterCid = if (isPoll) null else mediaCid(data.opt("videoThumbnailCID")),
                     videoDuration = data.optLong("videoDuration").coerceAtLeast(0),
                     videoSize = data.optLong("videoSize").coerceAtLeast(0),
@@ -69,7 +144,8 @@ internal fun parseFeed(response: JSONObject, before: Long? = null): FeedState {
                         !isPoll -> null
                         data.opt("locked") == true -> "Results are locked."
                         tallies != null -> null
-                        !resultAllowed -> "See when results are available on Echo."
+                        open && !resultAllowed -> "Results appear after you vote or when the poll ends."
+                        !resultAllowed -> "See the verified results on Echo."
                         else -> "Results are currently unavailable."
                     },
                     options = if (options == null) emptyList() else buildList {
@@ -137,11 +213,27 @@ internal fun parseSearch(response: JSONObject): List<FeedEntry> {
 }
 
 /** Current public copy of one item, or null when the relay no longer lists it. */
-internal fun fetchEntry(entry: FeedEntry): FeedEntry? {
+internal suspend fun fetchEntry(entry: FeedEntry, services: EchoServices? = null): FeedEntry? {
     val space = entry.communityId ?: return null
     if (entry.createdAt <= 0) return null
     // The index can lag the item's own timestamp by a millisecond or more.
-    return fetchFeed(entry.createdAt + 1_000, space, limit = 10).entries.firstOrNull { it.key == entry.key }
+    return fetchFeed(entry.createdAt + 1_000, space, limit = 10, services).entries.firstOrNull { it.key == entry.key }
+}
+
+/** One item by ID, or null when it does not exist, is private, or the relay no longer lists it. */
+internal suspend fun fetchItem(kind: String, id: String, services: EchoServices? = null): FeedEntry? {
+    val data = try {
+        relayJson("/api/$kind/" + Uri.encode(id))
+    } catch (_: java.io.FileNotFoundException) {
+        return null
+    }
+    val space = data.optString("communityId")
+    if (services?.vault?.value?.key(space) != null) return fetchEntry(FeedEntry(key = "$kind:$id", id = id, kind = kind, title = "", body = "",
+        author = "", options = emptyList(), communityId = space, createdAt = data.optLong("createdAt")), services)
+    val row = JSONObject().put("type", kind).put("createdAt", data.optLong("createdAt")).put("data", data)
+    val found = parseFeed(JSONObject().put("items", JSONArray().put(row))).entries.firstOrNull { it.id == id } ?: return null
+    // The feed leaves out what moderators removed, and the single item endpoint may not.
+    return fetchEntry(found)
 }
 
 private fun JSONObject.textOrEmpty(key: String): String = (opt(key) as? String).orEmpty().trim()
@@ -189,6 +281,3 @@ internal fun readImageCids(data: JSONObject): List<String> =
 
 internal fun mediaUrl(cid: String): String = "https://ipfs.filebase.io/ipfs/$cid"
 
-/** What Coil should load for an image reference taken from a post. */
-internal fun imageModel(reference: String): Any =
-    if (echoImageId.matches(reference)) EchoImage(reference) else mediaUrl(reference)

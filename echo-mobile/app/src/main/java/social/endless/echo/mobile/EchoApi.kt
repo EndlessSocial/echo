@@ -6,8 +6,8 @@ import java.io.IOException
 import java.net.HttpURLConnection
 import java.net.URL
 
-internal const val NETWORK_RELAY = "https://interpoll.endless.social"
-internal const val GRAPH_RELAY = "https://interpoll2.endless.social"
+internal const val NETWORK_RELAY = BuildConfig.API_RELAY
+internal const val GRAPH_RELAY = BuildConfig.GRAPH_RELAY
 
 private const val MAX_RESPONSE_CHARS = 4 * 1024 * 1024
 
@@ -30,6 +30,7 @@ internal fun relayJson(
         connection.instanceFollowRedirects = false
         connection.setRequestProperty("Accept", "application/json")
         val status = connection.responseCode
+        if (status == HttpURLConnection.HTTP_NOT_FOUND) throw java.io.FileNotFoundException(path)
         if (status != HttpURLConnection.HTTP_OK) throw IOException("Relay answered $status")
         val text = StringBuilder()
         connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->

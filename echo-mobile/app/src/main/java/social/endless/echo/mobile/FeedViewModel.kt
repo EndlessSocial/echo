@@ -1,6 +1,7 @@
 package social.endless.echo.mobile
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -12,10 +13,13 @@ import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
+import social.endless.echo.mobile.core.NAMESPACE
+import social.endless.echo.mobile.core.PrivateSpace
 import java.io.File
 import java.io.IOException
 
@@ -47,7 +51,17 @@ internal data class FeedEntry(
     val resultsStatus: String? = null,
     /** From the search index: options, media and results are missing. */
     val partial: Boolean = false,
+    val authorId: String = "",
+    val optionIds: List<String> = emptyList(),
+    /** Counts the poll's settings hide until this person has voted. */
+    val resultsAfterVoting: List<PollTally>? = null,
+    val voting: Voting = Voting.None,
+    /** From a private space. Never stored or cached outside the encrypted places. */
+    val sealed: Boolean = false,
 )
+
+/** How a poll can be voted in: here, here with extra proof of work, or only on the web. */
+internal enum class Voting { None, Open, Work, Web }
 
 internal data class PollTally(val label: String, val votes: Long)
 
@@ -59,6 +73,8 @@ internal data class FeedState(
     val olderThan: Long? = null,
     /** Index just past each loaded page's last entry. */
     val pageEnds: List<Int> = emptyList(),
+    /** Items of a private space that this key does not open or whose author cannot be confirmed. */
+    val unreadable: Int = 0,
 )
 
 internal data class SearchState(
@@ -77,7 +93,11 @@ internal data class Space(
     val postCount: Int = 0,
     val createdAt: Long = 0,
     val rules: List<String> = emptyList(),
+    /** End-to-end encrypted, and this account has the key. */
+    val sealed: Boolean = false,
 )
+internal fun PrivateSpace.toSpace() = Space(id, name, description, rules = rules, sealed = true)
+
 internal data class SpacesState(
     val items: List<Space> = emptyList(),
     val loading: Boolean = false,
@@ -94,7 +114,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         spacePreferences.edit().putStringSet("ids", followedSpaceIds.toSet()).apply()
     }
 
-    private val spacesCache = AtomicFile(File(application.noBackupFilesDir, "public-spaces-v1.json"))
+    private val spacesCache = AtomicFile(File(application.noBackupFilesDir, "public-spaces-v5.json"))
     private val cache = AtomicFile(File(application.noBackupFilesDir, "public-feed-v1.json"))
     private val bookmarks = AtomicFile(File(application.noBackupFilesDir, "bookmarks-v1.json"))
     var saved by mutableStateOf<List<FeedEntry>>(emptyList())
@@ -112,6 +132,10 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
     var spaces by mutableStateOf(SpacesState())
         private set
 
+    private val services = application.echo
+    var privateSpaces by mutableStateOf<List<Space>>(emptyList())
+        private set
+
     init {
         viewModelScope.launch {
             val (cached, savedEntries) = withContext(Dispatchers.IO) {
@@ -126,12 +150,22 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private var refreshedAt = 0L
+    /** When the relay last answered with the counts now on screen. */
+    var loadedAt by mutableStateOf(0L)
+        private set
+
+    fun refreshIfStale() {
+        if (refreshedAt > 0 && SystemClock.elapsedRealtime() - refreshedAt > 10 * 60_000L) load()
+    }
+
     fun load(older: Boolean = false) {
         if (state.loading) return
         val previous = state
         val before = if (older) previous.olderThan ?: return else null
         retryOlder = older
         state = previous.copy(loading = true, failed = false)
+        if (!older) refreshedAt = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             try {
                 state = withContext(Dispatchers.IO) {
@@ -143,6 +177,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
                     } catch (_: IOException) {
                         // The live feed remains usable when local storage is unavailable.
                     }
+                    loadedAt = System.currentTimeMillis()
                     page.copy(entries = entries, pageEnds = if (older) previous.pageEnds + entries.size else listOf(entries.size))
                 }
             } catch (cancelled: CancellationException) {
@@ -161,6 +196,18 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
     private var spaceRequest: Job? = null
     var retrySpaceOlder by mutableStateOf(false)
         private set
+
+    init {
+        viewModelScope.launch {
+            services.vault.collectLatest { vault ->
+                vault.spaces.collect { spaces ->
+                    privateSpaces = spaces.map(PrivateSpace::toSpace)
+                    // Also after switching accounts: what the key opened must not stay on screen.
+                    if (activeSpace?.sealed == true && privateSpaces.none { it.id == activeSpace?.id }) closeSpace()
+                }
+            }
+        }
+    }
 
     fun openSpace(space: Space) {
         closeSpace()
@@ -183,9 +230,9 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         spaceFeed = previous.copy(loading = true, failed = false)
         spaceRequest = viewModelScope.launch {
             try {
-                val page = withContext(Dispatchers.IO) { fetchFeed(before, space.id) }
+                val page = withContext(Dispatchers.IO) { fetchFeed(before, space.id, services = services) }
                 val entries = if (older) previous.entries + page.entries else page.entries
-                spaceFeed = page.copy(entries = entries.distinctBy { it.key })
+                spaceFeed = page.copy(entries = entries.distinctBy { it.key }, unreadable = page.unreadable + if (older) previous.unreadable else 0)
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -213,7 +260,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
             }
             try {
                 val items = withContext(Dispatchers.IO) {
-                    val rows = relayJson("/api/communities?dataVersion=v4").getJSONArray("communities")
+                    val rows = relayJson("/api/communities?dataVersion=$NAMESPACE").getJSONArray("communities")
                     val publicSpaces = parseSpaces(rows)
                     try {
                         val stream = spacesCache.startWrite()
@@ -269,7 +316,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         .put("memberCount", space.memberCount).put("postCount", space.postCount)
         .put("createdAt", space.createdAt).put("rules", JSONArray(space.rules))
 
-    val spacesById: Map<String, Space> by derivedStateOf { spaces.items.associateBy(Space::id) }
+    val spacesById: Map<String, Space> by derivedStateOf { (spaces.items + privateSpaces).associateBy(Space::id) }
 
     var search by mutableStateOf(SearchState())
         private set
@@ -307,6 +354,36 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         private set
     private var openRequest: Job? = null
 
+    fun reopen(key: String, space: String, createdAt: Long) {
+        if (opened?.key == key || opening) return
+        refreshEntry(
+            FeedEntry(
+                key = key, id = key.substringAfter(':'), kind = key.substringBefore(':'), title = "", body = "",
+                author = "", options = emptyList(), communityId = space, createdAt = createdAt, partial = true,
+            )
+        )
+    }
+
+    /** Opens a post or poll from a link, where only its kind and ID are known. */
+    fun openLink(kind: String, id: String) {
+        openRequest?.cancel()
+        opened = null
+        unlisted = null
+        opening = true
+        openRequest = viewModelScope.launch {
+            try {
+                val found = withContext(Dispatchers.IO) { fetchItem(kind, id, services) }
+                opened = found
+                if (found == null) unlisted = "$kind:$id"
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The screen offers to try again.
+            }
+            opening = false
+        }
+    }
+
     fun refreshEntry(entry: FeedEntry) {
         openRequest?.cancel()
         opened = null
@@ -314,9 +391,13 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         opening = true
         openRequest = viewModelScope.launch {
             try {
-                val current = withContext(Dispatchers.IO) { fetchEntry(entry) }
+                val current = withContext(Dispatchers.IO) { fetchEntry(entry, services) }
+                loadedAt = System.currentTimeMillis()
                 opened = current
-                if (current == null) unlisted = entry.key
+                if (current == null) {
+                    unlisted = entry.key
+                    search = search.copy(results = search.results.filterNot { it.key == entry.key })
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
@@ -327,11 +408,11 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
     }
 
     fun toggleSaved(entry: FeedEntry) {
-        if (!savedLoaded || saving) return
+        if (!savedLoaded || saving || entry.sealed) return
         val next = if (saved.any { it.key == entry.key }) {
             saved.filterNot { it.key == entry.key }
         } else {
-            listOf(entry.copy(results = null, resultsStatus = null)) + saved
+            listOf(entry.copy(results = null, resultsStatus = null, resultsAfterVoting = null)) + saved
         }
         saveError = false
         saving = true
@@ -378,6 +459,9 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
                         videoDuration = row.optLong("videoDuration").coerceAtLeast(0),
                         videoSize = row.optLong("videoSize").coerceAtLeast(0),
                         category = (row.opt("category") as? String)?.let(::normalizeTag)?.takeIf(String::isNotEmpty),
+                        authorId = row.optString("authorId"),
+                        optionIds = row.optString("optionIds").split(',').filter(String::isNotEmpty),
+                        voting = Voting.entries.firstOrNull { it.name == row.optString("voting") } ?: Voting.Web,
                     )
                 )
             }
@@ -411,6 +495,9 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
                     .put("videoThumbnailCID", entry.videoPosterCid)
                     .put("videoDuration", entry.videoDuration)
                     .put("videoSize", entry.videoSize)
+                    .put("authorId", entry.authorId)
+                    .put("optionIds", entry.optionIds.joinToString(","))
+                    .put("voting", entry.voting.name)
             )
         }
         val stream = file.startWrite()

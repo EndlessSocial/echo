@@ -20,8 +20,15 @@ android {
         applicationId = "social.endless.echo.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 6
+        versionName = "1.1.1"
+        // 32-bit x86 phones no longer exist. x86_64 stays for emulators and Chromebooks.
+        ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
+        // Tests can point a debug build at relays on the developer's computer. See README.md.
+        val api = providers.gradleProperty("echoApi").getOrElse("https://interpoll.endless.social")
+        val graph = providers.gradleProperty("echoGraph").getOrElse("https://interpoll2.endless.social")
+        buildConfigField("String", "API_RELAY", "\"$api\"")
+        buildConfigField("String", "GRAPH_RELAY", "\"$graph\"")
     }
 
     androidResources {
@@ -41,12 +48,20 @@ android {
         release {
             isMinifyEnabled = true
             isShrinkResources = true
-            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"), "proguard-rules.pro")
             signingConfig = signingConfigs.findByName("release")
+        }
+        // The release build as it is, but allowed to talk to test relays. Never for publishing.
+        create("staging") {
+            initWith(getByName("release"))
+            signingConfig = signingConfigs.getByName("debug")
+            matchingFallbacks += "release"
         }
     }
 
     packaging {
+        // The calling library is large. Compressed, the download is less than half the size.
+        jniLibs.useLegacyPackaging = true
         resources.excludes += listOf(
             "META-INF/*.version", "META-INF/**/LICENSE*", "META-INF/*.kotlin_module",
             "kotlin/**", "DebugProbesKt.bin", "okhttp3/internal/publicsuffix/NOTICE",
@@ -57,15 +72,22 @@ android {
         includeInApk = false
     }
 
+    // Test classes share nothing, so they can run side by side.
+    testOptions.unitTests.all { it.maxParallelForks = 4 }
+
     buildFeatures {
         compose = true
+        buildConfig = true
     }
 }
 
 dependencies {
     implementation("androidx.browser:browser:1.10.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("androidx.work:work-runtime:2.12.0")
+    implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.26.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
+    implementation("io.github.webrtc-sdk:android:150.7871.10")
     implementation("androidx.media3:media3-exoplayer:1.9.2")
     implementation("androidx.media3:media3-ui:1.9.2")
     implementation(platform("androidx.compose:compose-bom:2026.02.00"))
@@ -74,6 +96,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("fr.acinq.secp256k1:secp256k1-kmp-jni-jvm:0.26.0")
     // Android's own org.json is a stub in local tests.
     testImplementation("org.json:json:20250517")
 }

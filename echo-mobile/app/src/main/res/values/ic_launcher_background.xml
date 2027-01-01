@@ -1,4 +1,6 @@
 <?xml version="1.0" encoding="utf-8"?>
 <resources>
     <color name="ic_launcher_background">#09110f</color>
+    <color name="widget_accent">#3DFF7C</color>
+    <color name="widget_note">#A9B5AE</color>
 </resources>

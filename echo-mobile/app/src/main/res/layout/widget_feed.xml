@@ -1,0 +1,38 @@
+<?xml version="1.0" encoding="utf-8"?>
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@android:id/background"
+    android:layout_width="match_parent" android:layout_height="match_parent" android:orientation="vertical"
+    android:background="@drawable/widget_background" android:paddingBottom="8dp" android:theme="@style/WidgetTheme">
+    <LinearLayout android:layout_width="match_parent" android:layout_height="48dp" android:gravity="center_vertical" android:paddingStart="14dp">
+        <TextView android:id="@+id/heading" android:layout_width="0dp" android:layout_height="match_parent" android:layout_weight="1"
+            android:gravity="center_vertical" android:text="@string/app_short_name" android:textColor="@color/widget_accent"
+            android:textSize="18sp" android:textStyle="bold" />
+        <ImageView android:id="@+id/create" android:layout_width="48dp" android:layout_height="48dp" android:padding="13dp"
+            android:src="@drawable/ic_create" android:contentDescription="@string/shortcut_create" />
+    </LinearLayout>
+    <TextView android:id="@+id/status" android:layout_width="match_parent" android:layout_height="wrap_content" android:paddingHorizontal="14dp"
+        android:text="@string/widget_loading" android:textColor="@color/widget_note" android:textSize="14sp" />
+    <LinearLayout android:id="@+id/row1" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:orientation="vertical" android:gravity="center_vertical" android:paddingHorizontal="14dp"
+        android:background="?android:attr/selectableItemBackground" android:visibility="gone">
+        <TextView android:id="@+id/title1" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/note1" style="@style/WidgetNote" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row2" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:orientation="vertical" android:gravity="center_vertical" android:paddingHorizontal="14dp"
+        android:background="?android:attr/selectableItemBackground" android:visibility="gone">
+        <TextView android:id="@+id/title2" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/note2" style="@style/WidgetNote" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row3" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:orientation="vertical" android:gravity="center_vertical" android:paddingHorizontal="14dp"
+        android:background="?android:attr/selectableItemBackground" android:visibility="gone">
+        <TextView android:id="@+id/title3" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/note3" style="@style/WidgetNote" />
+    </LinearLayout>
+    <LinearLayout android:id="@+id/row4" android:layout_width="match_parent" android:layout_height="0dp" android:layout_weight="1"
+        android:orientation="vertical" android:gravity="center_vertical" android:paddingHorizontal="14dp"
+        android:background="?android:attr/selectableItemBackground" android:visibility="gone">
+        <TextView android:id="@+id/title4" style="@style/WidgetTitle" />
+        <TextView android:id="@+id/note4" style="@style/WidgetNote" />
+    </LinearLayout>
+</LinearLayout>

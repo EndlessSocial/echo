@@ -50,6 +50,9 @@ internal fun MobileSpaces(
     modifier: Modifier = Modifier,
     followedIds: Set<String> = emptySet(),
     onToggleFollow: (Space) -> Unit = {},
+    privateSpaces: List<Space> = emptyList(),
+    onJoinPrivate: () -> Unit = {},
+    onCreate: () -> Unit = {},
 ) {
     var query by rememberSaveable { mutableStateOf("") }
     var followingOnly by rememberSaveable { mutableStateOf(false) }
@@ -91,6 +94,25 @@ internal fun MobileSpaces(
         contentPadding = PaddingValues(18.dp),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
+        item {
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                EchoOutlinedButton(onClick = onCreate) { Text("New space") }
+                EchoOutlinedButton(onClick = onJoinPrivate) { Text("Join a private space") }
+            }
+        }
+        if (privateSpaces.isNotEmpty()) {
+            item { Text("Your private spaces", style = MaterialTheme.typography.titleMedium) }
+            items(privateSpaces, key = { "private:" + it.id }) { space ->
+                Card(onClick = { onOpenSpace(space) }, modifier = Modifier.fillMaxWidth()) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                        Text(space.name, style = MaterialTheme.typography.titleMedium, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        if (space.description.isNotBlank()) Text(space.description, style = MaterialTheme.typography.bodySmall,
+                            maxLines = 2, overflow = TextOverflow.Ellipsis)
+                        Text("End-to-end encrypted", color = MaterialTheme.colorScheme.primary, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+        }
         if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
         if (state.failed) item {
             Text(

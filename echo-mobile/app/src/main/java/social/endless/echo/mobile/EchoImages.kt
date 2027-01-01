@@ -15,11 +15,17 @@ import coil3.key.Keyer
 import coil3.request.Options
 import coil3.request.crossfade
 import okio.Buffer
+import okio.BufferedSink
+import okio.source
 import org.json.JSONObject
 import java.io.IOException
+import java.net.HttpURLConnection
+import java.net.URL
 
-/** A photo stored on Echo's public graph. */
+/** A photo reference from a post: an ID on Echo's public graph, or an IPFS CID. */
 internal data class EchoImage(val id: String)
+
+private const val MAX_IMAGE_BYTES = 30L * 1024 * 1024
 
 internal fun echoImageLoader(context: Context): ImageLoader = ImageLoader.Builder(context)
     .components {
@@ -47,18 +53,49 @@ private class EchoImageFetcher(
                 ImageSource(snapshot.data, cache.fileSystem, image.id, snapshot), null, DataSource.DISK,
             )
         }
-        val node = relayJson("/db/soul?soul=" + Uri.encode("images/" + image.id), origin = GRAPH_RELAY)
-        val bytes = decodeImageNode(node) { Base64.decode(it, Base64.DEFAULT) }
-            ?: throw IOException("No image data for " + image.id)
-        cache?.openEditor(image.id)?.let { editor ->
-            try {
-                cache.fileSystem.write(editor.data) { write(bytes) }
-                editor.commit()
-            } catch (_: IOException) {
-                editor.abort()
-            }
+        val editor = cache?.openEditor(image.id)
+        if (editor == null) {
+            // No disk space or a parallel write of the same image: keep this one in memory.
+            val bytes = Buffer().also(::download)
+            return SourceFetchResult(ImageSource(bytes, options.fileSystem), null, DataSource.NETWORK)
         }
-        return SourceFetchResult(ImageSource(Buffer().write(bytes), options.fileSystem), null, DataSource.NETWORK)
+        val snapshot = try {
+            cache.fileSystem.write(editor.data) { download(this) }
+            editor.commitAndOpenSnapshot()
+        } catch (error: Exception) {
+            editor.abort()
+            throw error
+        } ?: throw IOException("Image cache is unavailable")
+        return SourceFetchResult(
+            ImageSource(snapshot.data, cache.fileSystem, image.id, snapshot), null, DataSource.NETWORK,
+        )
+    }
+
+    private fun download(sink: BufferedSink) {
+        if (echoImageId.matches(image.id)) {
+            val node = relayJson("/db/soul?soul=" + Uri.encode("images/" + image.id), origin = GRAPH_RELAY)
+            sink.write(decodeImageNode(node) { Base64.decode(it, Base64.DEFAULT) }
+                ?: throw IOException("No image data for " + image.id))
+            return
+        }
+        val connection = URL(mediaUrl(image.id)).openConnection() as HttpURLConnection
+        try {
+            connection.connectTimeout = 10_000
+            connection.readTimeout = 15_000
+            if (connection.responseCode != HttpURLConnection.HTTP_OK) throw IOException("Gateway answered ${connection.responseCode}")
+            connection.inputStream.source().use { source ->
+                var total = 0L
+                while (true) {
+                    val count = source.read(sink.buffer, 64L * 1024)
+                    if (count < 0) break
+                    total += count
+                    if (total > MAX_IMAGE_BYTES) throw IOException("Image is too large")
+                    sink.emitCompleteSegments()
+                }
+            }
+        } finally {
+            connection.disconnect()
+        }
     }
 }
 

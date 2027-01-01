@@ -66,14 +66,33 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withLink
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import social.endless.echo.mobile.core.RoomKeeper
+import social.endless.echo.mobile.core.JobState
 
 class MainActivity : ComponentActivity() {
     private val feed: FeedViewModel by viewModels()
     private val account: MobileAccountViewModel by viewModels()
+    private val thread: ThreadViewModel by viewModels()
     private var pendingDraft by mutableStateOf<IncomingPollDraft?>(null)
+    private var pendingPhotos by mutableStateOf<List<Uri>>(emptyList())
+    private var pendingLink by mutableStateOf<Uri?>(null)
+
+    override fun onStart() {
+        super.onStart()
+        // Switching apps for a moment, such as to pick a photo, should not ask again.
+        if (echo.leftAt > 0 && android.os.SystemClock.elapsedRealtime() - echo.leftAt > 60_000) echo.unlocked = false
+        echo.onVisible(true)
+    }
+
+    override fun onStop() {
+        super.onStop()
+        echo.onVisible(false)
+        echo.leftAt = android.os.SystemClock.elapsedRealtime()
+    }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
@@ -130,7 +149,23 @@ class MainActivity : ComponentActivity() {
                 ),
             ) {
                 CompositionLocalProvider(LocalAutomaticMedia provides appearance.automaticMedia) {
-                    EchoFeed(feed, account, appearance, pendingDraft) { pendingDraft = null }
+                    androidx.compose.runtime.LaunchedEffect(appearance.appLock) {
+                        // Whoever turns the lock on has just proven who they are.
+                        if (!appearance.appLock) echo.unlocked = true
+                        if (android.os.Build.VERSION.SDK_INT >= 33) setRecentsScreenshotEnabled(!appearance.appLock)
+                    }
+                    if (appearance.appLock && !echo.unlocked) LockScreen { echo.unlocked = true }
+                    else EchoFeed(feed, thread, account, appearance, pendingDraft, { pendingDraft = null },
+                        pendingPhotos, { pendingPhotos = emptyList() }, pendingLink) { pendingLink = null }
+                    if (!appearance.appLock || echo.unlocked) {
+                        val calls by echo.calls.collectAsState()
+                        calls?.let { current ->
+                            val call by current.call.collectAsState()
+                            val messenger by echo.messenger.collectAsState()
+                            val chats = messenger?.chats?.collectAsState()?.value.orEmpty()
+                            if (call.peer.isNotEmpty()) CallScreen(current, call, chats[call.peer]?.title() ?: "Account " + call.peer.take(8))
+                        }
+                    }
                 }
             }
         }
@@ -142,6 +177,19 @@ class MainActivity : ComponentActivity() {
 
     private fun receiveIntent(intent: Intent?) {
         if (intent?.action == Intent.ACTION_VIEW && intent.data?.let(account::receiveCallback) == true) return
+        if (intent?.action == Intent.ACTION_VIEW && intent.data != null) {
+            pendingLink = intent.data
+            return
+        }
+        if (intent?.type?.startsWith("image/") == true) {
+            @Suppress("DEPRECATION")
+            pendingPhotos = when (intent.action) {
+                Intent.ACTION_SEND -> listOfNotNull(intent.getParcelableExtra<Uri>(Intent.EXTRA_STREAM))
+                Intent.ACTION_SEND_MULTIPLE -> intent.getParcelableArrayListExtra<Uri>(Intent.EXTRA_STREAM).orEmpty()
+                else -> emptyList()
+            }.filter { it.scheme == "content" }
+            return
+        }
         if (intent?.action != Intent.ACTION_SEND || intent.type != "text/plain") return
         val title = intent.getStringExtra(Intent.EXTRA_SUBJECT).orEmpty().trim().take(200)
         val text = intent.getCharSequenceExtra(Intent.EXTRA_TEXT)?.toString().orEmpty().trim().take(500)
@@ -153,15 +201,29 @@ private data class IncomingPollDraft(val title: String, val text: String)
 
 private enum class EchoTab { Feed, Orbit, Spaces, Messages, Saved, More, Search }
 private enum class EchoScreen(val title: String) {
-    Drafts("Drafts"), Account("Account"), Settings("App settings"), Network("Network"), Resilience("Resilience"),
+    Drafts("Create"), Account("Account"), Activity("Sent items"), Receipts("Vote receipts"), CreateSpace("New space"), Settings("App settings"), Network("Network"), Resilience("Resilience"),
 }
 private val echoWordmark = FontFamily(Font(R.font.grand_hotel))
 
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appearance: MobileAppearance, incoming: IncomingPollDraft?, consumeShare: () -> Unit) {
+private fun EchoFeed(
+    feed: FeedViewModel, thread: ThreadViewModel, account: MobileAccountViewModel, appearance: MobileAppearance,
+    incoming: IncomingPollDraft?, consumeShare: () -> Unit, incomingPhotos: List<Uri>, consumePhotos: () -> Unit,
+    incomingLink: Uri?, consumeLink: () -> Unit,
+) {
     val state = feed.state
     val context = LocalContext.current
+    val services = context.echo
+    val me = services.account.collectAsState().value?.publicKey
+    val jobs by services.outbox.state.collectAsState()
+    val receipts by services.receipts.collectAsState()
+    val reactions by services.reactions.collectAsState()
+    val profile by services.profile.collectAsState()
+    var replyText by rememberSaveable { mutableStateOf("") }
+    var replyMode by remember { mutableStateOf<ReplyMode>(ReplyMode.New) }
+    var deleting by remember { mutableStateOf<Comment?>(null) }
+    var chatWith by rememberSaveable { mutableStateOf<String?>(null) }
     val draftStore = remember(context) { context.getSharedPreferences("poll-draft", 0) }
     val navigationOrder = rememberEchoNavigation()
     val startDestination = navigationOrder.items.firstOrNull {
@@ -230,6 +292,8 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     var query by rememberSaveable { mutableStateOf("") }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<FeedEntry?>(null) }
+    // Enough to fetch the open item again if Android ends the process: key, space and time.
+    var selectedOrigin by rememberSaveable { mutableStateOf<String?>(null) }
     val liveDetail = (state.entries.asSequence() + feed.spaceFeed.entries.asSequence())
         .firstOrNull { it.key == selectedKey }
     val detail = feed.opened?.takeIf { it.key == selectedKey } ?: liveDetail
@@ -242,6 +306,8 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     var mineOnly by rememberSaveable { mutableStateOf(false) }
     val forYou = appearance.forYou
     val showIntro = appearance.showFeedIntro
+    val detailScroll = rememberSaveable(selectedKey, saver = LazyListState.Saver) { LazyListState() }
+    val detailKeyboard = LocalSoftwareKeyboardController.current
     var savedQuery by rememberSaveable { mutableStateOf("") }
     var savedKind by rememberSaveable { mutableStateOf("all") }
     var localThreadOpen by remember { mutableStateOf(false) }
@@ -265,9 +331,9 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     fun matchesFilters(entry: FeedEntry): Boolean =
         (kindFilter == null || entry.kind == kindFilter) &&
             (categoryFilter == null || entry.category == categoryFilter) &&
-            (selectedTags.isEmpty() || entry.tags.any { it in selectedTags })
+            (selectedTags.isEmpty() || entry.tags.any { it in selectedTags }) && entry.authorId !in appearance.hidden
 
-    val feedItems = remember(state.entries, state.pageEnds, forYou, mineOnly, feed.followedSpaceIds, selectedTags, kindFilter, categoryFilter) {
+    val feedItems = remember(state.entries, state.pageEnds, forYou, mineOnly, feed.followedSpaceIds, selectedTags, kindFilter, categoryFilter, appearance.hidden) {
         (if (forYou) rankForYou(state.entries, state.pageEnds, feed.followedSpaceIds) else state.entries)
             .filter { matchesFilters(it) && (!mineOnly || it.communityId in feed.followedSpaceIds) }
     }
@@ -291,11 +357,109 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     fun closeDetail() {
         selectedKey = null
         selected = null
+        replyText = ""
+        replyMode = ReplyMode.New
+        thread.close()
     }
+
+    /** Runs something that signs, and says so when the phone cannot open the account. */
+    fun act(action: () -> Unit) {
+        try {
+            action()
+        } catch (_: java.security.GeneralSecurityException) {
+            Toast.makeText(context, "This phone can’t open your account. Restore it first.", Toast.LENGTH_LONG).show()
+            openScreen(EchoScreen.Account)
+        } catch (_: java.io.IOException) {
+            Toast.makeText(context, "There is no room to save this on the phone.", Toast.LENGTH_LONG).show()
+        }
+    }
+
+    var joining by remember { mutableStateOf<String?>(null) }
+    joining?.let { start ->
+        JoinPrivateSpace(start, onJoined = { id ->
+            joining = null
+            // The list on screen hears about the new space a moment later.
+            services.vault.value.spaces.value.firstOrNull { it.id == id }?.let { feed.openSpace(it.toSpace()) }
+        }, onClose = { joining = null })
+    }
+
+    fun openItem(kind: String, id: String) {
+        screenStack = arrayListOf()
+        selected = null
+        selectedKey = "$kind:$id"
+        selectedOrigin = null
+        feed.openLink(kind, id)
+    }
+
+    LaunchedEffect(incomingPhotos) { if (incomingPhotos.isNotEmpty()) openScreen(EchoScreen.Drafts) }
+    LaunchedEffect(incomingLink, feed.spaces.items.isEmpty()) {
+        val link = incomingLink ?: return@LaunchedEffect
+        val path = link.pathSegments
+        val id = path.getOrNull(1).orEmpty()
+        when {
+            path.firstOrNull() == "app" -> {
+                screenStack = arrayListOf()
+                closeDetail()
+                when (id) {
+                    "create" -> openScreen(EchoScreen.Drafts)
+                    "search" -> { searchReturn = EchoTab.Feed; tab = EchoTab.Search }
+                    "saved" -> tab = EchoTab.Saved
+                    "messages" -> { tab = EchoTab.Messages; chatWith = path.getOrNull(2)?.let { RoomKeeper.roomFrom(it) ?: accountFrom(it) } }
+                    "feed" -> tab = EchoTab.Feed
+                }
+            }
+            path.firstOrNull() == "post" && id.startsWith("post-") -> openItem("post", id)
+            path.firstOrNull() == "join" && id == "chatroom" && RoomKeeper.roomFrom(path.getOrNull(2).orEmpty()) != null -> {
+                screenStack = arrayListOf()
+                closeDetail()
+                tab = EchoTab.Messages
+                chatWith = RoomKeeper.roomFrom(path[2])
+            }
+            path.firstOrNull() == "join" && id == "community" -> {
+                screenStack = arrayListOf()
+                closeDetail()
+                tab = EchoTab.Spaces
+                joining = link.toString()
+            }
+            path.firstOrNull() in listOf("user", "chat") && accountFrom(id) != null -> {
+                screenStack = arrayListOf()
+                closeDetail()
+                tab = EchoTab.Messages
+                chatWith = accountFrom(id)
+            }
+            (path.firstOrNull() == "poll" || path.firstOrNull() == "vote") && id.startsWith("poll-") -> openItem("poll", id)
+            path.firstOrNull() == "community" && path.getOrNull(2) == "poll" -> openItem("poll", path.getOrNull(3).orEmpty())
+            path.firstOrNull() == "community" -> {
+                // The directory may still be loading when the app was opened by the link.
+                val space = feed.spacesById[id] ?: if (feed.spaces.items.isEmpty()) return@LaunchedEffect else null
+                if (space != null) { screenStack = arrayListOf(); closeDetail(); feed.openSpace(space) } else openWeb(link)
+            }
+            else -> openWeb(link)
+        }
+        consumeLink()
+    }
+    /** The entry with this person's own vote in it. */
+    fun seen(entry: FeedEntry): FeedEntry {
+        val receipt = receipts.firstOrNull { it.pollId == entry.id } ?: return entry
+        return afterVoting(entry, receipt, jobs.lastOrNull { it.kind == "vote" && it.target == entry.id }, feed.loadedAt)
+    }
+    deleting?.let { comment ->
+        AlertDialog(
+            onDismissRequest = { deleting = null },
+            title = { Text("Delete this reply?") },
+            text = { Text("Relays replace it with a deleted note. Copies that other people already have may remain.") },
+            confirmButton = { TextButton(onClick = { deleting = null; act { services.deleteComment(comment.id) } }) { Text("Delete") } },
+            dismissButton = { TextButton(onClick = { deleting = null }) { Text("Cancel") } },
+        )
+    }
+    val selectedId = selectedKey?.substringAfter(':')
+    val selectedSpace = detail?.communityId.orEmpty()
+    LaunchedEffect(selectedId, selectedSpace) { if (selectedId != null) thread.open(selectedId, selectedSpace) }
 
     fun select(entry: FeedEntry) {
         selected = entry
         selectedKey = entry.key
+        selectedOrigin = entry.communityId?.let { entry.createdAt.toString() + " " + it }
         // Search results and old saved items lack current options, media and results.
         val current = state.entries.any { it.key == entry.key } || feed.spaceFeed.entries.any { it.key == entry.key }
         if (!current || state.cached) feed.refreshEntry(entry)
@@ -321,6 +485,16 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
             else -> false
         }
     BackHandler(enabled = canGoBack || tab != EchoTab.Feed, onBack = ::navigateBack)
+    LaunchedEffect(Unit) {
+        val key = selectedKey
+        val origin = selectedOrigin?.split(' ', limit = 2)
+        if (key != null && selected == null && origin?.size == 2) feed.reopen(key, origin[1], origin[0].toLongOrNull() ?: 0)
+    }
+    LifecycleResumeEffect(Unit) {
+        // Only when the reader is at the top: a refresh replaces the list they are looking at.
+        if (feedScroll.firstVisibleItemIndex == 0 && selectedKey == null) feed.refreshIfStale()
+        onPauseOrDispose { }
+    }
     LaunchedEffect(screen) { if (screen == EchoScreen.Drafts) feed.loadSpaces() }
     LaunchedEffect(tab) {
         if (tab == EchoTab.Spaces || tab == EchoTab.Orbit) feed.loadSpaces()
@@ -401,7 +575,7 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     Scaffold(
 
         bottomBar = {
-            if (!localThreadOpen && selectedKey == null && tab != EchoTab.Search && screen != EchoScreen.Settings && screen != EchoScreen.Resilience && screen != EchoScreen.Account) {
+            if (!localThreadOpen && selectedKey == null && tab != EchoTab.Search && screen != EchoScreen.Settings && screen != EchoScreen.Resilience && screen != EchoScreen.Account && screen != EchoScreen.Receipts && screen != EchoScreen.CreateSpace) {
                 val current = when {
                     screen == EchoScreen.Network -> EchoDestination.Network
                     screen == EchoScreen.Drafts -> EchoDestination.Publish
@@ -529,55 +703,121 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                 modifier = content,
             )
             screen == EchoScreen.Resilience -> MobileResilience(feed = feed, onOpenNetwork = { openScreen(EchoScreen.Network) }, onOpenWeb = ::openWeb, modifier = content)
-            screen == EchoScreen.Account -> MobileAccount(account, onOpenWeb = ::openWeb, modifier = content)
+            screen == EchoScreen.Account -> PersonScreen(account, onOpenWeb = ::openWeb,
+                onOpenActivity = { openScreen(EchoScreen.Activity) }, onOpenReceipts = { openScreen(EchoScreen.Receipts) }, modifier = content)
+            screen == EchoScreen.Receipts -> ReceiptsScreen(content)
+            screen == EchoScreen.CreateSpace -> CreateSpace(onCreated = { closeScreen(); openScreen(EchoScreen.Activity) }, modifier = content)
+            screen == EchoScreen.Activity -> ActivityScreen(onOpen = { job ->
+                val id = if (job.kind == "post" || job.kind == "poll") job.recordId else job.target
+                openItem(if (id.startsWith("poll-")) "poll" else "post", id)
+            }, modifier = content)
             screen == EchoScreen.Settings -> MobileSettings(appearance = appearance, onEditTabs = { editingSlot = 0 }, onOpenWebSettings = { openWeb(echoUri("settings")) }, modifier = content)
             screen == EchoScreen.Drafts -> key(draftRevision) {
-                DraftEditor(
+                Composer(
                     modifier = content,
-                    spaces = feed.spaces.items,
+                    spaces = feed.privateSpaces + feed.spaces.items,
                     onLoadSpaces = { feed.loadSpaces(refresh = true) },
                     onOpenWeb = ::openWeb,
+                    onCreateSpace = { openScreen(EchoScreen.CreateSpace) },
+                    onPublished = { openScreen(EchoScreen.Activity) },
+                    incomingPhotos = incomingPhotos,
+                    onPhotosTaken = consumePhotos,
                 )
             }
-            selectedKey != null -> LazyColumn(content, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+            selectedKey != null -> Column(content.imePadding()) {
+                LazyColumn(Modifier.weight(1f).fillMaxWidth(), detailScroll, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
                 if (feed.opening) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 // A search row can outlive its post. Never present one the relay has stopped listing.
                 val removed = detail?.partial == true && feed.unlisted == detail.key
                 if (detail == null || removed) {
                     if (!feed.opening) item {
                         EchoNotice(when {
-                            removed -> "This item is no longer available on Echo."
+                            removed || feed.unlisted == selectedKey -> "This item is no longer available on Echo."
                             state.loading -> "Loading…"
                             else -> "This item is no longer in your feed history."
                         })
                     }
                 } else {
-                    item {
+                    val receipt = receipts.firstOrNull { it.pollId == detail.id }
+                    val voteJob = jobs.lastOrNull { it.kind == "vote" && it.target == detail.id }
+                    val votable = canVote(detail, receipt)
+                    item(key = "item") {
                         val link = echoUri(detail.kind, detail.id)
                         val isSaved = feed.saved.any { it.key == detail.key }
-                        FeedCard(detail, spaceName = feed.spacesById[detail.communityId]?.name, expanded = true,
+                        FeedCard(afterVoting(detail, receipt, voteJob, feed.loadedAt), spaceName = feed.spacesById[detail.communityId]?.name,
+                            expanded = true, hideOptions = votable, reaction = reactions[detail.id],
+                            onReact = { value -> act { services.react(detail.id, "post", value) } },
                             onTag = ::browseTag, onOpenWeb = ::openWeb) { openWeb(link) }
+                        if (votable) VotePanel(detail) { picked ->
+                            act {
+                                if (services.vote(detail, picked) == null) {
+                                    Toast.makeText(context, "This phone already voted in this poll.", Toast.LENGTH_LONG).show()
+                                }
+                            }
+                        }
+                        if (receipt != null) ReceiptPanel(receipt, voteJob, services::retry, { services.outbox.discard(it.id) }) {
+                            copyText(context, "Echo vote receipt", receipt.code, secret = true)
+                        } else if (voteJob?.state == JobState.Failed) {
+                            EchoNotice("Your vote wasn’t counted. " + refusalText(voteJob.error))
+                        }
                         Row(
-                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 12.dp, vertical = 10.dp),
                             horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
-                            val ended = detail.expiresAt in 1..System.currentTimeMillis()
-                            EchoButton(onClick = { openWeb(link) }, modifier = Modifier.weight(1f)) {
-                                Text(when {
-                                    detail.kind != "poll" -> "Reply on Echo"
-                                    ended -> "View on Echo"
-                                    else -> "Vote on Echo"
-                                }, maxLines = 1)
-                            }
-                            EchoOutlinedButton(
+                            if (detail.kind == "poll" && detail.voting == Voting.Web && receipt == null &&
+                                (detail.expiresAt <= 0 || detail.expiresAt > System.currentTimeMillis())
+                            ) EchoButton(onClick = { openWeb(link) }) { Text("Vote on the web") }
+                            if (!detail.sealed) EchoOutlinedButton(
                                 onClick = { feed.toggleSaved(detail) },
                                 enabled = feed.savedLoaded && !feed.saving,
                             ) { Text(if (isSaved) "Saved ✓" else "Save") }
                             EchoOutlinedButton(onClick = { shareLink(context, link) }) { Text("Share") }
+                            EchoOutlinedButton(onClick = { openWeb(link) }) { Text("Open on the web") }
+                            if (detail.authorId.isNotEmpty() && detail.authorId != me) EchoOutlinedButton(onClick = {
+                                appearance.hide(detail.authorId)
+                                closeDetail()
+                                Toast.makeText(context, "You won’t see this person anymore. Undo it in App settings.", Toast.LENGTH_LONG).show()
+                            }) { Text("Hide this person") }
                         }
                         if (feed.saveError) EchoNotice("The device couldn’t store your changes.")
                     }
+                    threadItems(
+                        arrangeComments(withPending(thread.comments, jobs, detail.id, me, thread.loadedAt)
+                            // Anybody can write to the relay, but only members can encrypt for a private space.
+                            .filter { it.authorId !in appearance.hidden && (!detail.sealed || it.sealed || it.deleted) }),
+                        thread, detail.authorId, me, reactions,
+                        onReply = { replyMode = ReplyMode.To(it) },
+                        onEdit = { replyMode = ReplyMode.Edit(it); replyText = it.content },
+                        onDelete = { deleting = it },
+                        onLike = { comment -> act { services.react(comment.id, "comment", "up") } },
+                        onMute = { appearance.hide(it.authorId) },
+                        onMessage = { chatWith = it.authorId; closeDetail(); tab = EchoTab.Messages },
+                        onRetry = services::retry, onDiscard = { services.outbox.discard(it.id) },
+                    )
                 }
+                }
+                if (detail != null && !detail.partial && !(feed.unlisted == detail.key)) ReplyBar(
+                    replyText, { replyText = it }, replyMode,
+                    onCancelMode = { if (replyMode is ReplyMode.Edit) replyText = ""; replyMode = ReplyMode.New },
+                    onSend = {
+                        act {
+                            when (val mode = replyMode) {
+                                is ReplyMode.Edit -> services.editComment(mode.comment.id, replyText.trim())
+                                is ReplyMode.To -> services.comment(detail, replyText.trim(), mode.comment.id)
+                                ReplyMode.New -> {
+                                    services.comment(detail, replyText.trim(), null)
+                                    // New replies appear first, which may be below the post.
+                                    scope.launch { detailScroll.animateScrollToItem(1) }
+                                }
+                            }
+                            detailKeyboard?.hide()
+                            replyText = ""
+                            replyMode = ReplyMode.New
+                        }
+                    },
+                    name = if (profile.showName && profile.displayName.isNotBlank()) profile.displayName
+                        else me?.let { generatePseudonym(detail.id, it) } ?: "a random name",
+                )
             }
 
             feed.activeSpace != null -> {
@@ -597,7 +837,7 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     item {
                         Column(Modifier.padding(horizontal = 12.dp)) {
                         if (space.description.isNotBlank()) Text(space.description)
-                        Text(
+                        if (!space.sealed) Text(
                             spaceCount(space.memberCount, "member") + " · " + spaceCount(space.postCount, "post"),
                             Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant,
                             style = MaterialTheme.typography.labelMedium,
@@ -606,7 +846,12 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                             Text("Space rules", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
                             space.rules.take(10).forEach { rule -> Text("• " + rule) }
                         }
-                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (space.sealed) PrivateSpaceActions(space, onPost = {
+                            context.getSharedPreferences("post-draft", 0).edit().putString("space", space.id).putString("space-name", space.name).apply()
+                            draftRevision++
+                            openScreen(EchoScreen.Drafts)
+                        }, onLeft = feed::closeSpace)
+                        else Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             val following = space.id in feed.followedSpaceIds
                             if (following) EchoOutlinedButton(onClick = { feed.toggleFollowSpace(space) }) { Text("Following ✓") }
                             else EchoButton(onClick = { feed.toggleFollowSpace(space) }) { Text("Follow") }
@@ -618,14 +863,17 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     if (page.failed && !feed.retrySpaceOlder) item {
                         EchoNotice("Couldn’t reach this space’s feed.", "Retry") { feed.loadSpaceFeed() }
                     } else if (page.entries.isEmpty() && !page.loading) {
-                        item { EchoNotice("No public posts or polls in this space.") }
+                        item { EchoNotice(if (space.sealed) "Nothing here yet." else "No public posts or polls in this space.") }
                     }
                     val visible = page.entries.filter(::matchesFilters)
                     if (filterCount > 0 && visible.isEmpty() && page.entries.isNotEmpty()) {
                         item { EchoNotice("No loaded items match these filters.", "Clear filters", ::clearFilters) }
                     }
                     items(visible, key = { it.key }, contentType = { it.kind }) { entry ->
-                        FeedCard(entry, onOpenWeb = ::openWeb) { select(entry) }
+                        FeedCard(seen(entry), reaction = reactions[entry.id], onReact = { value -> act { services.react(entry.id, "post", value) } }, onOpenWeb = ::openWeb) { select(entry) }
+                    }
+                    if (page.unreadable > 0) item(key = "unreadable") {
+                        EchoNotice(plural(page.unreadable.toLong(), "item") + " left out, because this key doesn’t open it or its author couldn’t be confirmed.")
                     }
                     if (page.olderThan != null && page.entries.isNotEmpty()) item(key = "older") {
                         OlderItems(page, automatic = filterCount == 0) { feed.loadSpaceFeed(older = true) }
@@ -706,7 +954,7 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     item { EchoNotice("No loaded items match these filters.", "Clear filters", ::clearFilters) }
                 }
                 items(feedItems, key = { it.key }, contentType = { it.kind }) { entry ->
-                    FeedCard(entry, spaceName = feed.spacesById[entry.communityId]?.name, onOpenWeb = ::openWeb) { select(entry) }
+                    FeedCard(seen(entry), spaceName = feed.spacesById[entry.communityId]?.name, reaction = reactions[entry.id], onReact = { value -> act { services.react(entry.id, "post", value) } }, onOpenWeb = ::openWeb) { select(entry) }
                 }
                 if (state.olderThan != null && state.entries.isNotEmpty()) item(key = "older") {
                     // With a narrow filter this could walk the whole history, so wait for a tap there.
@@ -765,7 +1013,8 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                             EchoNotice(if (query.trim().length < 2) "Type at least two characters." else "No matches.")
                         }
                         items(matches, key = { it.key }, contentType = { it.kind }) { entry ->
-                            FeedCard(entry, spaceName = feed.spacesById[entry.communityId]?.name, onOpenWeb = ::openWeb) {
+                            FeedCard(seen(entry), spaceName = feed.spacesById[entry.communityId]?.name, reaction = reactions[entry.id],
+                                onReact = { value -> act { services.react(entry.id, "post", value) } }, onOpenWeb = ::openWeb) {
                                 keyboard?.hide()
                                 select(entry)
                             }
@@ -781,6 +1030,9 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     modifier = content,
                     followedIds = feed.followedSpaceIds,
                     onToggleFollow = feed::toggleFollowSpace,
+                    privateSpaces = feed.privateSpaces,
+                    onJoinPrivate = { joining = "" },
+                    onCreate = { openScreen(EchoScreen.CreateSpace) },
                 )
             }
             tab == EchoTab.Orbit -> MobileOrbit(
@@ -794,7 +1046,10 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                 followedIds = feed.followedSpaceIds,
             )
             tab == EchoTab.Messages -> MobileMessages(
-                onOpenWeb = ::openWeb,
+                openWith = chatWith,
+                onOpened = { chatWith = it },
+                hidden = appearance.hidden,
+                onHide = appearance::hide,
                 modifier = content,
                 onThreadVisibility = { localThreadOpen = it },
             )
@@ -829,28 +1084,24 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     Text("No saved items match.")
                 }
                 items(visible, key = { it.key }, contentType = { it.kind }) { entry ->
-                    FeedCard(entry, spaceName = feed.spacesById[entry.communityId]?.name, onOpenWeb = ::openWeb) { select(entry) }
+                    FeedCard(seen(entry), spaceName = feed.spacesById[entry.communityId]?.name, reaction = reactions[entry.id], onReact = { value -> act { services.react(entry.id, "post", value) } }, onOpenWeb = ::openWeb) { select(entry) }
                 }
             }
 
             else -> LazyColumn(content, contentPadding = padding, verticalArrangement = spacing) {
-                item {
-                    EchoButton(onClick = { openScreen(EchoScreen.Drafts) }, modifier = Modifier.fillMaxWidth()) {
-                        Text("Drafts")
-                    }
-                }
+                item { EchoButton(onClick = { openScreen(EchoScreen.Drafts) }, modifier = Modifier.fillMaxWidth()) { Text("Create a post or poll") } }
+                item { EchoOutlinedButton(onClick = { openScreen(EchoScreen.CreateSpace) }, modifier = Modifier.fillMaxWidth()) { Text("Create a space") } }
+                item { EchoOutlinedButton(onClick = { openScreen(EchoScreen.Activity) }, modifier = Modifier.fillMaxWidth()) { Text("Sent items") } }
+                item { EchoOutlinedButton(onClick = { openScreen(EchoScreen.Receipts) }, modifier = Modifier.fillMaxWidth()) { Text("Vote receipts") } }
                 item { EchoOutlinedButton(onClick = { openScreen(EchoScreen.Resilience) }, modifier = Modifier.fillMaxWidth()) { Text("Resilience Center") } }
                 item { EchoOutlinedButton(onClick = { openScreen(EchoScreen.Network) }, modifier = Modifier.fillMaxWidth()) { Text("Network") } }
                 item { EchoOutlinedButton(onClick = { openScreen(EchoScreen.Settings) }, modifier = Modifier.fillMaxWidth()) { Text("App settings and relay status") } }
                 item { Text("Continue on the Echo website", style = MaterialTheme.typography.titleLarge) }
                 items(listOf(
-                    "Create a post or poll" to "create",
                     "Your profile" to "profile",
                     "Chain explorer" to "chain-explorer",
-                    "Direct messages and calls" to "chat",
+                    "Calls and group chats" to "chat",
                     "Chat rooms" to "chatrooms",
-                    "Create a space" to "create-community",
-                    "Find or verify a vote receipt" to "receipt",
                     "Account recovery and settings" to "settings",
                 )) { (label, route) ->
                     EchoOutlinedButton(onClick = { openWeb(echoUri(route)) }, modifier = Modifier.fillMaxWidth()) {
@@ -901,6 +1152,9 @@ private fun FeedCard(
     entry: FeedEntry,
     spaceName: String? = null,
     expanded: Boolean = false,
+    hideOptions: Boolean = false,
+    reaction: String? = null,
+    onReact: ((String) -> Unit)? = null,
     onTag: ((String) -> Unit)? = null,
     onOpenWeb: (Uri) -> Unit,
     open: () -> Unit,
@@ -909,7 +1163,10 @@ private fun FeedCard(
     val colors = MaterialTheme.colorScheme
     val context = LocalContext.current
     val link = echoUri(entry.kind, entry.id)
-    val openReactions = { onOpenWeb(link) }
+    // Counts from the relay, plus what this person changed since they were read.
+    val before = rememberSaveable(entry.key, entry.upvotes, entry.downvotes) { mutableStateOf(reaction) }.value
+    fun shown(count: Long, value: String) =
+        (count + (if (reaction == value) 1 else 0) - (if (before == value) 1 else 0)).coerceAtLeast(0)
     Column(Modifier.fillMaxWidth()) {
         Column(
             Modifier.fillMaxWidth()
@@ -932,9 +1189,7 @@ private fun FeedCard(
                     Text(entry.author.ifBlank { "Anonymous" }, color = colors.onSurface,
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val age = if (entry.createdAt <= 0) null else android.text.format.DateUtils.getRelativeTimeSpanString(
-                        entry.createdAt, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
-                    ).toString()
+                    val age = if (entry.createdAt <= 0) null else ageLabel(entry.createdAt)
                     val subtitle = listOfNotNull(spaceName, age).joinToString(" · ")
                     if (subtitle.isNotEmpty()) Text(subtitle, color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
@@ -973,10 +1228,10 @@ private fun FeedCard(
                 (if (expanded) entry.options else entry.options.take(3))
                     .mapIndexed { index, option -> option to tallies?.getOrNull(index) }
             }
-            if (options.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (options.isNotEmpty() && !hideOptions) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 options.forEach { (option, tally) -> PollOption(option, tally, total, entry.multipleChoices, expanded) }
             }
-            if (isPoll && tallies == null && entry.resultsStatus != null && expanded) {
+            if (isPoll && tallies == null && entry.resultsStatus != null && expanded && !hideOptions) {
                 Text(entry.resultsStatus, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
             if (isPoll && !expanded && entry.options.size > 3) {
@@ -1004,17 +1259,19 @@ private fun FeedCard(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    entry.upvotes?.let { count ->
+                    entry.upvotes?.let { shown(it, "up") }?.let { count ->
                         FeedCardAction("M12 20.5 4 13C-1 8.5 5.5 2.5 10 6L12 8 14 6C18.5 2.5 25 8.5 20 13Z",
-                            count.toString(), "$count likes. Like on Echo", colors.primary, openReactions)
+                            count.toString(), "$count likes. " + if (reaction == "up") "Remove like" else "Like", if (reaction == "up") colors.primary else colors.onSurfaceVariant,
+                            onReact?.let { { it("up") } })
                     }
-                    entry.downvotes?.let { count ->
+                    entry.downvotes?.let { shown(it, "down") }?.let { count ->
                         FeedCardAction("M17 4h4v11h-4z M15 4H6L2 12v3h7l-1 5 2 2 5-7z",
-                            count.toString(), "$count dislikes. Dislike on Echo", colors.onSurfaceVariant, openReactions)
+                            count.toString(), "$count dislikes. " + if (reaction == "down") "Remove dislike" else "Dislike", if (reaction == "down") colors.primary else colors.onSurfaceVariant,
+                            onReact?.let { { it("down") } })
                     }
                     entry.replyCount?.let { count ->
                         FeedCardAction("M21 5H3v16l4-4h14z", count.toString(), "$count replies", colors.onSurfaceVariant,
-                            if (expanded) openReactions else open)
+                            if (expanded) null else open)
                     }
                     if (total != null) {
                         val votes = plural(total, if (entry.multipleChoices) "selection" else "vote")
