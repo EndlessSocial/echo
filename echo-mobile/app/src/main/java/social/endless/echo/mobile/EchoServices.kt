@@ -20,11 +20,19 @@ import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
+import kotlinx.coroutines.withContext
 import org.json.JSONObject
 import social.endless.echo.mobile.core.AccountKey
+import social.endless.echo.mobile.core.Attachment
+import social.endless.echo.mobile.core.Chat
+import social.endless.echo.mobile.core.ChatMessage
+import social.endless.echo.mobile.core.EncryptedStore
 import social.endless.echo.mobile.core.Job
 import social.endless.echo.mobile.core.JsonFile
 import social.endless.echo.mobile.core.Ledger
+import social.endless.echo.mobile.core.Messenger
 import social.endless.echo.mobile.core.Outbox
 import social.endless.echo.mobile.core.PhraseBook
 import social.endless.echo.mobile.core.Receipt
@@ -35,6 +43,7 @@ import social.endless.echo.mobile.core.hex
 import social.endless.echo.mobile.core.long
 import social.endless.echo.mobile.core.randomBytes
 import social.endless.echo.mobile.core.text
+import social.endless.echo.mobile.core.verifiedProfile
 import java.io.File
 import java.security.GeneralSecurityException
 import java.security.KeyStore
@@ -59,6 +68,7 @@ internal val Context.echo: EchoServices get() = (applicationContext as EchoAppli
 internal class SealedFile(context: Context, name: String, private val alias: String) {
     private val file = AtomicFile(File(context.noBackupFilesDir, name))
     val exists get() = file.baseFile.exists()
+    fun delete() = file.delete()
 
     private fun key(create: Boolean): SecretKey {
         val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
@@ -136,7 +146,7 @@ internal class EchoServices(private val app: Application) {
     val watch = ReplyWatch(app, this, JsonFile(File(private, "watch-v1.json")))
 
     private val profileFile = JsonFile(File(private, "profile-v1.json"))
-    private val profileState = MutableStateFlow(profileFile.read()?.let {
+    private val profileState = MutableStateFlow(profileFile.read()?.takeIf { it["account"] == accountId }?.let {
         EchoProfile(it.text("displayName"), it.text("bio"), it["showName"] == true)
     } ?: EchoProfile())
     val profile: StateFlow<EchoProfile> = profileState
@@ -145,6 +155,92 @@ internal class EchoServices(private val app: Application) {
         app.getSharedPreferences("my-reactions", 0).all.mapNotNull { (id, value) -> (value as? String)?.let { id to it } }.toMap(),
     )
     val reactions: StateFlow<Map<String, String>> = reactionState
+
+    val attachmentCache = File(app.cacheDir, "chat-attachments")
+    private val messengerState = MutableStateFlow<Messenger?>(null)
+    /** Null until the person turned messages on and their keys were opened. */
+    val messenger: StateFlow<Messenger?> = messengerState
+    private val messengerLock = Mutex()
+    private var messengerTasks: kotlinx.coroutines.Job? = null
+    /** The conversation on screen, which needs no notification. */
+    @Volatile var openChat: String? = null
+    @Volatile var visible = false
+    val messagesOn: Boolean get() = preferences.getBoolean("messages-on", false)
+
+    /** Returns what went wrong, or null. */
+    suspend fun openMessages(): String? = withContext(Dispatchers.IO) {
+        messengerLock.withLock {
+            try {
+                val account = requireAccount()
+                if (messengerState.value != null) return@withLock null
+                val short = account.publicKey.take(16)
+                val sealed = SealedFile(app, "messages-key-$short.json", "echo-mobile-messages-v1")
+                val key = sealed.read() ?: randomBytes(32).also(sealed::write)
+                val opened = Messenger(relays, account, EncryptedStore(File(private, "messages-$short"), key), scope)
+                importOldDrafts(app, opened)
+                preferences.edit().putBoolean("messages-on", true).apply()
+                messengerTasks = scope.launch {
+                    opened.received.collect { (chat, message) -> announce(chat, message) }
+                }
+                messengerState.value = opened
+                if (visible) opened.start()
+                null
+            } catch (_: java.security.GeneralSecurityException) {
+                "This phone couldn’t open your message keys."
+            } catch (_: java.io.IOException) {
+                "Your messages couldn’t be opened. Nothing was deleted."
+            }
+        }
+    }
+
+    private fun announce(chat: Chat, message: ChatMessage) {
+        val hidden = app.getSharedPreferences("echo-mobile-settings", 0).getStringSet("hidden-people", emptySet()).orEmpty()
+        if (chat.peer in hidden || (visible && openChat == chat.peer)) return
+        val link = echoUri("app", "messages", chat.peer)
+        // With the app lock on, a notification must not show what the lock is there to protect.
+        if (app.getSharedPreferences("echo-mobile-settings", 0).getBoolean("app-lock", false)) {
+            Notices.show(app, Notices.MESSAGES, "chat:" + chat.peer, "New message", "Open Echo to read it.", link)
+        } else Notices.show(app, Notices.MESSAGES, "chat:" + chat.peer, chat.title(), messagePreview(message.text), link, chat.peer)
+    }
+
+    /** Sockets stay open only while the app is on screen. */
+    fun onVisible(visible: Boolean) {
+        this.visible = visible
+        if (visible) {
+            if (messengerState.value != null) messengerState.value?.start() else if (messagesOn) scope.launch { openMessages() }
+            if (outbox.unfinished) sendNow()
+        } else messengerState.value?.let {
+            it.stop()
+            if (it.unsent) MessageWorker.schedule(app)
+        }
+    }
+
+    suspend fun checkMessages() {
+        if (!messagesOn || visible) return
+        if (messengerState.value == null) openMessages()
+        val messenger = messengerState.value ?: return
+        messenger.poll()
+        // The app may have been opened in the meantime.
+        if (visible) messenger.start()
+    }
+
+    suspend fun sendPhoto(peer: String, source: android.net.Uri): String? = withContext(Dispatchers.IO) {
+        try {
+            val name = preparePhoto(app, source, photos, edge = 1_600, bytes = 600 * 1024)
+            val file = File(photos, name)
+            try {
+                val sent = Attachment.send(relays, checkNotNull(signer()), file.readBytes(), "image/jpeg", name)
+                messengerState.value?.send(peer, sent.toMessage())
+            } finally {
+                file.delete()
+            }
+            null
+        } catch (_: java.io.IOException) {
+            "The photo couldn’t be sent. Check your connection and try again."
+        } catch (_: SecurityException) {
+            "The photo couldn’t be opened."
+        }
+    }
 
     private val receiptState = MutableStateFlow(ledger.receipts)
     val receipts: StateFlow<List<Receipt>> = receiptState
@@ -186,7 +282,14 @@ internal class EchoServices(private val app: Application) {
         sealedKey.write(bytes)
         accountUnreadable = false
         preferences.edit().putBoolean("phrase-saved", true).apply()
-        accountState.value = AccountKey(bytes)
+        // Never let the name of one account end up on what another one publishes.
+        val next = AccountKey(bytes)
+        store(EchoProfile(), next.publicKey)
+        messengerState.value?.stop()
+        messengerTasks?.cancel()
+        messengerState.value = null
+        preferences.edit().putBoolean("messages-on", false).apply()
+        accountState.value = next
         scope.launch { loadProfile() }
         return true
     }
@@ -196,19 +299,22 @@ internal class EchoServices(private val app: Application) {
         set(value) = preferences.edit().putBoolean("phrase-saved", value).apply()
 
     private suspend fun loadProfile() {
-        val stored = try {
-            relays.node("v5/users/" + (accountId ?: return))
-        } catch (_: java.io.IOException) {
-            null
-        } ?: return
-        store(EchoProfile(
+        val id = accountId ?: return
+        val stored = ownProfile(id) ?: return
+        if (accountId == id) store(EchoProfile(
             stored.text("customUsername").ifBlank { stored.text("displayName") }.takeIf { !it.startsWith("User ") }.orEmpty(),
             stored.text("bio"), stored["showRealName"] == true,
         ))
     }
 
-    private fun store(profile: EchoProfile) {
-        profileFile.write(mapOf("displayName" to profile.displayName, "bio" to profile.bio, "showName" to profile.showName))
+    private suspend fun ownProfile(id: String): Map<String, Any?>? = try {
+        verifiedProfile(relays.node("v5/users/$id"), id)
+    } catch (_: java.io.IOException) {
+        null
+    }
+
+    private fun store(profile: EchoProfile, account: String? = accountId) {
+        profileFile.write(mapOf("account" to account, "displayName" to profile.displayName, "bio" to profile.bio, "showName" to profile.showName))
         profileState.value = profile
     }
 
@@ -224,10 +330,6 @@ internal class EchoServices(private val app: Application) {
     fun sendNow() {
         OutboxWorker.schedule(app)
         scope.launch { outbox.run() }
-    }
-
-    fun sendNowIfNeeded() {
-        if (outbox.unfinished) sendNow()
     }
 
     fun retry(job: Job) {
@@ -287,11 +389,7 @@ internal class EchoServices(private val app: Application) {
         val name = profile.displayName.trim()
         scope.launch {
             // Keep what other devices of this account wrote, such as an avatar.
-            val existing = try {
-                relays.node("v5/users/$id")
-            } catch (_: java.io.IOException) {
-                null
-            }.orEmpty().filterKeys { it !in setOf("_", "_sig", "_pub", "_hash") }.filterValues { it is String || it is Number || it is Boolean }
+            val existing = ownProfile(id).orEmpty().filterValues { it is String || it is Number || it is Boolean }
             submit("profile", existing + buildMap {
                 put("id", id)
                 put("publicKey", id)

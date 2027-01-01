@@ -181,7 +181,8 @@ internal class Relays(private val addresses: RelayAddresses) {
 
     /** A socket the caller keeps open, for messages. */
     fun openApiSocket(listener: WebSocketListener): WebSocket =
-        client.newWebSocket(Request.Builder().url(socketUrl(addresses.api, "/")).build(), listener)
+        client.newBuilder().pingInterval(30, TimeUnit.SECONDS).build()
+            .newWebSocket(Request.Builder().url(socketUrl(addresses.api, "/")).build(), listener)
 
     companion object {
         // Keep receive() outside: catching its cancellation here would turn the loops above into busy loops.

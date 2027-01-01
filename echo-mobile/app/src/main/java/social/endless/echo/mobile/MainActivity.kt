@@ -86,11 +86,12 @@ class MainActivity : ComponentActivity() {
         super.onStart()
         // Switching apps for a moment, such as to pick a photo, should not ask again.
         if (leftAt > 0 && android.os.SystemClock.elapsedRealtime() - leftAt > 60_000) unlocked = false
-        echo.sendNowIfNeeded()
+        echo.onVisible(true)
     }
 
     override fun onStop() {
         super.onStop()
+        echo.onVisible(false)
         leftAt = android.os.SystemClock.elapsedRealtime()
     }
 
@@ -381,10 +382,17 @@ private fun EchoFeed(
                     "create" -> openScreen(EchoScreen.Drafts)
                     "search" -> { searchReturn = EchoTab.Feed; tab = EchoTab.Search }
                     "saved" -> tab = EchoTab.Saved
-                    "messages" -> { tab = EchoTab.Messages; chatWith = path.getOrNull(2) }
+                    "messages" -> { tab = EchoTab.Messages; chatWith = path.getOrNull(2)?.let(::accountFrom) }
+                    "feed" -> tab = EchoTab.Feed
                 }
             }
             path.firstOrNull() == "post" && id.startsWith("post-") -> openItem("post", id)
+            path.firstOrNull() in listOf("user", "chat") && accountFrom(id) != null -> {
+                screenStack = arrayListOf()
+                closeDetail()
+                tab = EchoTab.Messages
+                chatWith = accountFrom(id)
+            }
             (path.firstOrNull() == "poll" || path.firstOrNull() == "vote") && id.startsWith("poll-") -> openItem("poll", id)
             path.firstOrNull() == "community" && path.getOrNull(2) == "poll" -> openItem("poll", path.getOrNull(3).orEmpty())
             path.firstOrNull() == "community" -> {
@@ -990,6 +998,10 @@ private fun EchoFeed(
                 followedIds = feed.followedSpaceIds,
             )
             tab == EchoTab.Messages -> MobileMessages(
+                openWith = chatWith,
+                onOpened = { chatWith = it },
+                hidden = appearance.hidden,
+                onHide = appearance::hide,
                 onOpenWeb = ::openWeb,
                 modifier = content,
                 onThreadVisibility = { localThreadOpen = it },

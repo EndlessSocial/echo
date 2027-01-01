@@ -171,6 +171,82 @@ class StagingTest {
         assertEquals(JobState.Failed, bob.send("space", mapOf("name" to space.removePrefix("c-"), "displayName" to "Mine", "description" to "")).state)
     }
 
+    @Test
+    fun attachmentsAreReadableOnlyWithTheirMessage() = runBlocking {
+        val ann = RecordSigner(AccountKey.generate())
+        val content = ByteArray(5_000) { (it * 7).toByte() }
+        val message = Attachment.send(relays, ann, content, "image/jpeg", "a.jpg").toMessage()
+        val cache = folder.newFolder("cache")
+        val read = Attachment.read(message)!!
+        assertTrue(content.contentEquals(read.open(relays, cache)))
+        assertTrue(content.contentEquals(read.open(Relays(RelayAddresses("http://127.0.0.1:9", graph)), cache)))
+        assertFalse(content.contentEquals(File(cache, read.id).readBytes()))
+        val renamed = Attachment.read(message.replace("a.jpg", "b.exe"))!!
+        assertTrue(runCatching { renamed.open(relays, cache) }.exceptionOrNull() is IOException)
+        assertNull(Attachment.read("{\"_file\":true,\"media\":{\"mediaId\":\"../../x\"}}"))
+    }
+
+    private fun messenger(key: AccountKey, dir: File, scope: kotlinx.coroutines.CoroutineScope, clock: () -> Long = System::currentTimeMillis) =
+        Messenger(relays, key, EncryptedStore(dir, ByteArray(32) { 7 }), scope, clock)
+
+    private suspend fun until(what: String, condition: () -> Boolean) {
+        repeat(150) {
+            if (condition()) return
+            delay(100)
+        }
+        throw AssertionError("Timed out: $what")
+    }
+
+    @Test
+    fun messagesReachOfflinePeopleAndAreConfirmed() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        val annKey = AccountKey.generate()
+        val bobKey = AccountKey.generate()
+        val annDir = folder.newFolder("ann-chat")
+        val bobDir = folder.newFolder("bob-chat")
+        val ann = messenger(annKey, annDir, scope)
+        val bob = messenger(bobKey, bobDir, scope)
+        try {
+            bob.start()
+            until("bob online") { bob.status.value == Messenger.Status.Online }
+            bob.stop()
+            ann.start()
+            ann.open(bobKey.publicKey, "Bob")
+            ann.send(bobKey.publicKey, "You are offline é 😀")
+            until("relay has it") { ann.chats.value[bobKey.publicKey]!!.messages.single().delivery == Delivery.OnRelay }
+            // A new process with the same files.
+            val back = messenger(bobKey, bobDir, scope)
+            back.start()
+            until("bob got it") { back.chats.value[annKey.publicKey]?.messages?.any { it.text == "You are offline é 😀" } == true }
+            until("ann knows") { ann.chats.value[bobKey.publicKey]!!.messages.first(ChatMessage::visible).delivery == Delivery.Delivered }
+            assertEquals(1, back.chats.value[annKey.publicKey]!!.unread)
+            repeat(3) { round ->
+                back.send(annKey.publicKey, "b$round")
+                until("ann got b$round") { ann.chats.value[bobKey.publicKey]!!.messages.any { it.text == "b$round" } }
+                ann.send(bobKey.publicKey, "a$round")
+                until("bob got a$round") { back.chats.value[annKey.publicKey]!!.messages.any { it.text == "a$round" } }
+            }
+            until("all confirmed") { back.chats.value[annKey.publicKey]!!.messages.filter { it.visible && it.outgoing }.all { it.delivery == Delivery.Delivered } }
+            assertEquals(ann.chats.value[bobKey.publicKey]!!.safetyNumber, back.chats.value[annKey.publicKey]!!.safetyNumber)
+            assertEquals(4, back.chats.value[annKey.publicKey]!!.messages.count { it.visible && !it.outgoing })
+            val files = annDir.listFiles()!!.joinToString { String(it.readBytes(), Charsets.ISO_8859_1) + it.name }
+            assertFalse(files.contains("offline") || files.contains(bobKey.publicKey))
+
+            // The same account on a second phone does not take over by itself.
+            val second = messenger(annKey, folder.newFolder("ann-two"), scope)
+            second.start()
+            until("second phone waits") { second.status.value == Messenger.Status.OtherDevice }
+            ann.stop()
+            second.useThisDevice()
+            until("second phone online") { second.status.value == Messenger.Status.Online }
+            second.send(bobKey.publicKey, "New phone")
+            until("bob is asked") { back.chats.value[annKey.publicKey]!!.identityChanged }
+            assertFalse(back.chats.value[annKey.publicKey]!!.messages.any { it.text == "New phone" })
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        }
+    }
+
     private suspend fun ids(path: String): List<String> {
         repeat(8) {
             val items = (relays.get(path).body["items"] as? List<*>).orEmpty().mapNotNull { it.asFields()?.obj("data")?.text("id") }

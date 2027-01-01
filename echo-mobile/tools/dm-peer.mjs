@@ -1,0 +1,74 @@
+// The web client's own message encryption as a process, for testing that Android speaks the same
+// protocol. Reads one JSON command per line, answers with one JSON line.
+// Storage and the account key are replaced by memory; everything else is the real source.
+import { build } from 'esbuild';
+import { createInterface } from 'node:readline';
+import { fileURLToPath } from 'node:url';
+import path from 'node:path';
+
+const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..');
+const stubs = {
+  storageService: `
+    const data = new Map(); const rows = new Map(); const copy = (v) => v == null ? v : structuredClone(v);
+    const same = (a, b) => JSON.stringify(a ?? null) === JSON.stringify(b ?? null);
+    export const StorageService = {
+      async getMetadata(k) { return copy(data.get(k)); },
+      async setMetadata(k, v) { data.set(k, copy(v)); },
+      async getChatMessage(id) { return copy(rows.get(id)); },
+      async compareAndSwapMetadata(changes, row) {
+        if (!changes.every((c) => same(data.get(c.key), c.before))) return false;
+        for (const c of changes) data.set(c.key, copy(c.after));
+        if (row) rows.set(row.id, copy(row));
+        return true;
+      },
+    };`,
+  keyService: `
+    import { schnorr } from '@noble/curves/secp256k1.js'; import { bytesToHex, hexToBytes } from '@noble/hashes/utils.js';
+    export const KeyService = { getPublicKey: (k) => bytesToHex(schnorr.getPublicKey(hexToBytes(k))) };`,
+};
+const entry = `
+  export { getOrCreateAuthenticatedIdentityBundle, SignalSession, getSafetyNumber } from './src/services/signalProtocol.ts';
+  export { verifyAuthenticatedBundle } from './src/services/dmIdentity.ts';
+  export { envelopeDigest } from './src/services/dmDelivery.ts';
+  export { KeyService } from './src/services/keyService.ts';`;
+const { outputFiles } = await build({
+  stdin: { contents: entry, resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node',
+  alias: { '@': path.join(root, 'src') }, logLevel: 'error', external: ['crypto', 'buffer'],
+  banner: { js: "import { createRequire } from 'node:module'; const require = createRequire(import.meta.url);" },
+  plugins: [{ name: 'stubs', setup(b) {
+    b.onLoad({ filter: /services\/(storageService|keyService)\.ts$/ }, ({ path: p }) =>
+      ({ contents: stubs[path.basename(p, '.ts')], loader: 'ts', resolveDir: root }));
+  } }],
+});
+const web = await import('data:text/javascript;base64,' + Buffer.from(outputFiles[0].text).toString('base64'))
+  .catch(async () => {
+    // createRequire needs a file URL, which data: modules do not have.
+    const { writeFileSync, mkdirSync } = await import('node:fs');
+    const out = path.join(root, 'echo-mobile/app/build/dm-peer/peer.mjs');
+    mkdirSync(path.dirname(out), { recursive: true });
+    writeFileSync(out, outputFiles[0].text);
+    return import(out);
+  });
+
+const privateKey = process.argv[2];
+const me = web.KeyService.getPublicKey(privateKey);
+const own = () => web.getOrCreateAuthenticatedIdentityBundle(me, privateKey);
+const sessions = new Map();
+const session = (peer) => sessions.get(peer) ?? sessions.set(peer, new web.SignalSession(me, peer)).get(peer);
+const commands = {
+  account: async () => ({ account: me }),
+  bundle: async () => ({ bundle: (await own()).bundle }),
+  encrypt: async ({ peer, text, bundle }) => ({ envelope: await session(peer).encrypt(text, await own(), bundle) }),
+  decrypt: async ({ peer, envelope, bundle }) => {
+    await web.verifyAuthenticatedBundle(bundle, peer);
+    return { text: await session(peer).decrypt(envelope, await own(), bundle.ik, me) };
+  },
+  digest: async ({ id, sender, recipient, envelope }) => ({ digest: await web.envelopeDigest(id, sender, recipient, envelope) }),
+  safety: async ({ theirs }) => ({ number: await web.getSafetyNumber((await own()).bundle.ikSignPub, theirs) }),
+};
+console.log(JSON.stringify({ ready: true }));
+for await (const line of createInterface({ input: process.stdin })) {
+  const command = JSON.parse(line);
+  try { console.log(JSON.stringify(await commands[command.do](command))); }
+  catch (error) { console.log(JSON.stringify({ error: `${error.name}: ${error.message}` })); }
+}

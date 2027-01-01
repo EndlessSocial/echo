@@ -1,503 +1,590 @@
 package social.endless.echo.mobile
 
-import android.content.ClipData
-import android.content.ClipboardManager
 import android.content.Context
 import android.net.Uri
-import android.os.PersistableBundle
-import android.security.keystore.KeyGenParameterSpec
-import android.security.keystore.KeyProperties
-import android.util.AtomicFile
-import android.util.Base64
+import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
-import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.BorderStroke
+import androidx.activity.compose.rememberLauncherForActivityResult
+import androidx.activity.result.PickVisualMediaRequest
+import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
-import androidx.compose.foundation.horizontalScroll
-import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.RoundedCornerShape
-import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.foundation.combinedClickable
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.heightIn
+import androidx.compose.foundation.layout.imePadding
+import androidx.compose.foundation.layout.navigationBarsPadding
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
-import androidx.compose.material3.*
-import androidx.compose.runtime.*
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.shape.CircleShape
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material3.AlertDialog
+import androidx.compose.material3.CircularProgressIndicator
+import androidx.compose.material3.DropdownMenu
+import androidx.compose.material3.DropdownMenuItem
+import androidx.compose.material3.HorizontalDivider
+import androidx.compose.material3.IconButton
+import androidx.compose.material3.LinearProgressIndicator
+import androidx.compose.material3.MaterialTheme
+import androidx.compose.material3.OutlinedTextField
+import androidx.compose.material3.Surface
+import androidx.compose.material3.Text
+import androidx.compose.material3.TextButton
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.SideEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.platform.LocalContext
-import androidx.compose.ui.text.style.TextOverflow
-import androidx.compose.ui.unit.dp
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
+import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardCapitalization
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
-import org.json.JSONArray
-import org.json.JSONObject
-import java.io.File
-import java.io.FileNotFoundException
-import java.security.KeyStore
-import java.util.Locale
-import javax.crypto.Cipher
-import javax.crypto.KeyGenerator
-import javax.crypto.SecretKey
-import javax.crypto.spec.GCMParameterSpec
+import social.endless.echo.mobile.core.Attachment
+import social.endless.echo.mobile.core.Chat
+import social.endless.echo.mobile.core.ChatMessage
+import social.endless.echo.mobile.core.Delivery
+import social.endless.echo.mobile.core.Messenger
+import social.endless.echo.mobile.core.isAccountId
+import social.endless.echo.mobile.core.visible
+import java.io.IOException
 
-private val deviceIdPattern = Regex("[0-9a-fA-F]{64}")
-private const val MAX_DRAFT = 4000
-private const val KEY_ALIAS = "echo-mobile-chat-drafts-v1"
+/** An account ID, or a profile or chat link that contains one. */
+internal fun accountFrom(text: String): String? =
+    Regex("(?<![0-9a-f])[0-9a-f]{64}(?![0-9a-f])").find(text.trim().lowercase())?.value?.takeIf(::isAccountId)
 
-private data class LocalConversation(
-    val id: String,
-    val name: String,
-    val draft: String = "",
-    val updatedAt: Long = 0,
-)
+internal fun Chat.title(): String = name.ifBlank { peer.take(8) }
 
-private class ChatDraftStore(context: Context) {
-    private val file = AtomicFile(File(context.noBackupFilesDir, "chat-drafts-v1.json"))
-
-    private fun key(create: Boolean): SecretKey {
-        val store = KeyStore.getInstance("AndroidKeyStore").apply { load(null) }
-        val existing = store.getKey(KEY_ALIAS, null) as? SecretKey
-        if (existing != null) return existing
-        check(create) { "Missing local encryption key" }
-        val spec = KeyGenParameterSpec.Builder(KEY_ALIAS, KeyProperties.PURPOSE_ENCRYPT or KeyProperties.PURPOSE_DECRYPT)
-            .setKeySize(256)
-            .setBlockModes(KeyProperties.BLOCK_MODE_GCM)
-            .setEncryptionPaddings(KeyProperties.ENCRYPTION_PADDING_NONE)
-            .build()
-        return KeyGenerator.getInstance(KeyProperties.KEY_ALGORITHM_AES, "AndroidKeyStore").run {
-            init(spec)
-            generateKey()
-        }
-    }
-
-    fun read(): List<LocalConversation> {
-        val bytes = try {
-            file.readFully()
-        } catch (_: FileNotFoundException) {
-            return emptyList()
-        }
-        val envelope = JSONObject(bytes.toString(Charsets.UTF_8))
-        val iv = Base64.decode(envelope.getString("iv"), Base64.NO_WRAP)
-        val body = Base64.decode(envelope.getString("body"), Base64.NO_WRAP)
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.DECRYPT_MODE, key(create = false), GCMParameterSpec(128, iv))
-        val rows = JSONArray(cipher.doFinal(body).toString(Charsets.UTF_8))
-        return List(rows.length()) { index ->
-            val row = rows.getJSONObject(index)
-            LocalConversation(row.getString("id"), row.getString("name"), row.getString("draft"), row.optLong("updatedAt"))
-        }
-    }
-
-    fun write(conversations: List<LocalConversation>) {
-        val rows = JSONArray(conversations.map {
-            JSONObject().put("id", it.id).put("name", it.name).put("draft", it.draft).put("updatedAt", it.updatedAt)
-        })
-        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
-        cipher.init(Cipher.ENCRYPT_MODE, key(create = true))
-        val body = cipher.doFinal(rows.toString().toByteArray(Charsets.UTF_8))
-        val encrypted = JSONObject()
-            .put("iv", Base64.encodeToString(cipher.iv, Base64.NO_WRAP))
-            .put("body", Base64.encodeToString(body, Base64.NO_WRAP))
-        val stream = file.startWrite()
-        try {
-            stream.write(encrypted.toString().toByteArray(Charsets.UTF_8))
-            file.finishWrite(stream)
-        } catch (error: Exception) {
-            file.failWrite(stream)
-            throw error
-        }
-    }
-}
+internal fun messagePreview(text: String): String =
+    Attachment.read(text)?.let { if (it.isImage) "Photo" else "File: " + it.name } ?: text
 
 @Composable
 internal fun MobileMessages(
+    openWith: String?,
+    onOpened: (String?) -> Unit,
+    hidden: Set<String>,
+    onHide: (String) -> Unit,
     onOpenWeb: (Uri) -> Unit,
     modifier: Modifier = Modifier,
     onThreadVisibility: (Boolean) -> Unit = {},
 ) {
-    val context = LocalContext.current
-    val store = remember(context) { ChatDraftStore(context.applicationContext) }
+    val services = LocalContext.current.echo
+    val messenger by services.messenger.collectAsState()
     val scope = rememberCoroutineScope()
-    var conversations by remember { mutableStateOf<List<LocalConversation>>(emptyList()) }
-    var selected by remember { mutableStateOf<LocalConversation?>(null) }
-    var filter by remember { mutableStateOf("") }
-    var draft by remember { mutableStateOf("") }
-    var loaded by remember { mutableStateOf(false) }
-    var saving by remember { mutableStateOf(false) }
-    var readFailed by remember { mutableStateOf(false) }
-    var status by remember { mutableStateOf<String?>(null) }
-    var newChat by remember { mutableStateOf(false) }
-    var confirmDiscard by remember { mutableStateOf(false) }
-    var confirmRemove by remember { mutableStateOf(false) }
-    var recipient by remember { mutableStateOf("") }
-    var name by remember { mutableStateOf("") }
-    var threadMenu by remember { mutableStateOf(false) }
-    var composerMenu by remember { mutableStateOf(false) }
-    var emojiOpen by remember { mutableStateOf(false) }
-    var searchOpen by remember { mutableStateOf(false) }
-    var threadQuery by remember { mutableStateOf("") }
-    val colors = MaterialTheme.colorScheme
-
-    LaunchedEffect(store) {
-        try {
-            conversations = withContext(Dispatchers.IO) { store.read() }
-        } catch (cancelled: kotlinx.coroutines.CancellationException) {
-            throw cancelled
-        } catch (_: Exception) {
-            readFailed = true
-        } finally {
-            loaded = true
-        }
-    }
-
-    fun select(conversation: LocalConversation) {
-        threadMenu = false
-        composerMenu = false
-        emojiOpen = false
-        searchOpen = false
-        threadQuery = ""
-        selected = conversation
-        draft = conversation.draft
-        status = null
-    }
-
-    fun closeThread() {
-        if (saving) return
-        if (selected?.draft != draft) confirmDiscard = true
-        else selected = null
-    }
-
-    fun persist(next: List<LocalConversation>, after: () -> Unit) {
-        if (saving || readFailed) return
-        saving = true
-        status = null
-        scope.launch {
-            try {
-                withContext(Dispatchers.IO) { store.write(next) }
-                conversations = next
-                after()
-            } catch (cancelled: kotlinx.coroutines.CancellationException) {
-                throw cancelled
-            } catch (_: Exception) {
-                status = "The draft could not be saved on this device."
-            } finally {
-                saving = false
+    val current = messenger
+    val reportThread by rememberUpdatedState(onThreadVisibility)
+    DisposableEffect(Unit) { onDispose { reportThread(false) } }
+    if (current == null) {
+        SideEffect { reportThread(false) }
+        var problem by remember { mutableStateOf<String?>(null) }
+        var busy by remember { mutableStateOf(services.messagesOn) }
+        fun turnOn() {
+            busy = true
+            problem = null
+            scope.launch {
+                problem = services.openMessages()
+                busy = false
             }
         }
+        LaunchedEffect(Unit) { if (services.messagesOn) turnOn() }
+        Column(modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Text("Private messages", style = MaterialTheme.typography.titleLarge)
+            Text("Messages are encrypted on your phone. Relays pass them on without being able to read them, and keep them for people who are offline.")
+            if (busy) LinearProgressIndicator(Modifier.fillMaxWidth())
+            else EchoButton(onClick = ::turnOn) { Text("Turn on messages") }
+            problem?.let { Text(it, color = MaterialTheme.colorScheme.error) }
+        }
+        return
     }
-
-    BackHandler(enabled = selected != null) {
-        when {
-            emojiOpen -> emojiOpen = false
-            searchOpen -> { searchOpen = false; threadQuery = "" }
-            else -> closeThread()
-        }
-    }
-    val onThreadChange by rememberUpdatedState(onThreadVisibility)
-    val conversation = selected
-    SideEffect { onThreadChange(conversation != null) }
-    DisposableEffect(Unit) { onDispose { onThreadChange(false) } }
-    if (conversation == null) {
-        val visible = conversations.sortedByDescending { it.updatedAt }.filter {
-            it.name.contains(filter.trim(), ignoreCase = true) || it.draft.contains(filter.trim(), ignoreCase = true)
-        }
-        LazyColumn(
-            modifier, contentPadding = PaddingValues(12.dp),
-            verticalArrangement = Arrangement.spacedBy(12.dp),
-        ) {
-            item {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
-                    OutlinedTextField(
-                        value = filter,
-                        onValueChange = { filter = it },
-                        placeholder = { Text("Search by draft or name", maxLines = 1, overflow = TextOverflow.Ellipsis) },
-                        leadingIcon = { EchoLineIcon(CHAT_SEARCH, colors.onSurfaceVariant, 19.dp) },
-                        trailingIcon = {
-                            if (filter.isNotEmpty()) {
-                                ChatIcon("Clear search", CHAT_CLOSE, onClick = { filter = "" })
-                            }
-                        },
-                        colors = OutlinedTextFieldDefaults.colors(
-                            unfocusedContainerColor = colors.surface,
-                            focusedContainerColor = colors.surface,
-                            unfocusedBorderColor = colors.outline,
-                        ),
-                        shape = RoundedCornerShape(8.dp),
-                        singleLine = true,
-                        modifier = Modifier.weight(1f),
-                    )
-                    EchoOutlinedButton(onClick = { newChat = true }, enabled = loaded && !readFailed && !saving) {
-                        Column(horizontalAlignment = Alignment.CenterHorizontally) {
-                            EchoLineIcon("M3 4h18v13H9l-6 4z M8 10h8 M12 6v8", colors.primary, 15.dp)
-                            Text("New", style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
-            }
-            if (!loaded) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-            if (readFailed) item { Text("Encrypted local chats could not be opened. Your files were kept.") }
-            if (loaded && !readFailed && visible.isEmpty()) item {
-                Text(if (filter.isBlank()) "Add a contact using their public device ID." else "No matching local chats.")
-            }
-            status?.let { message -> item { Text(message) } }
-            items(visible, key = { it.id }) { contact ->
-
-                Row(
-                    Modifier.fillMaxWidth().clickable(onClick = { select(contact) }).padding(horizontal = 8.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(10.dp),
-                ) {
-                    ChatAvatar(contact.name)
-                    Column(Modifier.weight(1f)) {
-                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                            Text(contact.name, Modifier.weight(1f), style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
-                            if (contact.updatedAt > 0) {
-                                Text(
-                                    ageLabel(contact.updatedAt),
-                                    color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
-                                )
-                            }
-                        }
-                        Text(
-                            if (contact.draft.isBlank()) "Local contact" else "Draft: " + contact.draft,
-                            color = colors.onSurfaceVariant, style = MaterialTheme.typography.bodyMedium,
-                            maxLines = 1, overflow = TextOverflow.Ellipsis,
-                        )
-                    }
-                }
-            }
-            item {
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    EchoOutlinedButton(
-                        onClick = { onOpenWeb(echoUri("home").buildUpon().appendQueryParameter("tab", "chat").build()) },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Synced inbox") }
-                    EchoOutlinedButton(
-                        onClick = { onOpenWeb(echoUri("chatrooms")) },
-                        modifier = Modifier.weight(1f),
-                    ) { Text("Chat rooms") }
-                }
-            }
-        }
+    val chats by current.chats.collectAsState()
+    val status by current.status.collectAsState()
+    LaunchedEffect(openWith, current) { if (openWith != null) current.open(openWith, "") }
+    val chat = openWith?.let(chats::get)
+    SideEffect { reportThread(chat != null) }
+    if (chat != null) {
+        ChatThread(current, chat, status, modifier, onClose = { onOpened(null) }, onHide = { onHide(chat.peer); onOpened(null) })
     } else {
-        fun openSynced() = onOpenWeb(echoUri("chat").buildUpon().encodedFragment("id=" + conversation.id).build())
-
-        fun copyDraft() {
-            val clip = ClipData.newPlainText("Echo message draft", draft)
-            clip.description.extras = PersistableBundle().apply {
-                putBoolean("android.content.extra.IS_SENSITIVE", true)
-            }
-            context.getSystemService(ClipboardManager::class.java)?.setPrimaryClip(clip)
-            status = "Draft copied."
-        }
-
-        Column(modifier.navigationBarsPadding().imePadding()) {
-            Row(
-                Modifier.fillMaxWidth().background(colors.background).padding(horizontal = 8.dp, vertical = 5.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-            ) {
-                ChatIcon("Back", "M15 5l-7 7 7 7", onClick = ::closeThread)
-                ChatAvatar(conversation.name)
-                Column(Modifier.weight(1f)) {
-                    Text(conversation.name, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
-                        maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    Text("Local draft", style = MaterialTheme.typography.labelMedium, color = colors.onSurfaceVariant)
-                }
-                ChatIcon("Find in draft", CHAT_SEARCH, active = searchOpen) {
-                    searchOpen = !searchOpen
-                    threadQuery = ""
-                }
-                Box {
-                    ChatIcon("Conversation options", "M12 5v1 M12 11.5v1 M12 18v1") { threadMenu = true }
-                    DropdownMenu(expanded = threadMenu, onDismissRequest = { threadMenu = false }) {
-                        DropdownMenuItem(text = { Text("Open synced conversation") }, onClick = { threadMenu = false; openSynced() })
-                        DropdownMenuItem(text = { Text("Copy draft") }, enabled = draft.isNotBlank(),
-                            onClick = { threadMenu = false; copyDraft() })
-                        DropdownMenuItem(text = { Text("Remove local contact") }, enabled = !saving,
-                            onClick = { threadMenu = false; confirmRemove = true })
-                    }
-                }
-            }
-            HorizontalDivider(color = colors.primary.copy(alpha = .16f))
-            if (searchOpen) {
-                OutlinedTextField(
-                    value = threadQuery, onValueChange = { threadQuery = it.take(120) },
-                    label = { Text("Find in saved draft") }, singleLine = true,
-                    modifier = Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 4.dp),
-                )
-            }
-            val query = threadQuery.trim()
-            val savedDraft = conversation.draft
-            val searchMiss = searchOpen && query.isNotEmpty() && !savedDraft.contains(query, ignoreCase = true)
-            LazyColumn(
-                Modifier.weight(1f).fillMaxWidth(),
-                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 10.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-                reverseLayout = true,
-            ) {
-                if (searchMiss) item { Text("No matches in the saved draft.", color = colors.onSurfaceVariant) }
-                else if (savedDraft.isNotBlank()) item {
-                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.End) {
-                        Surface(color = colors.primary,
-                            shape = RoundedCornerShape(topStart = 17.dp, topEnd = 17.dp, bottomStart = 17.dp, bottomEnd = 4.dp)) {
-                            Column(Modifier.fillMaxWidth(.8f).widthIn(max = 320.dp).padding(horizontal = 12.dp, vertical = 8.dp)) {
-                                Text(savedDraft, color = colors.onPrimary)
-                                Text("Saved on this device", color = colors.onPrimary, modifier = Modifier.align(Alignment.End),
-                                    style = MaterialTheme.typography.labelSmall)
-                            }
-                        }
-                    }
-                } else item {
-                    Text("Write a draft here or open the synced conversation from the menu.",
-                        style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
-                }
-            }
-            status?.let { Text(it, Modifier.padding(horizontal = 12.dp, vertical = 3.dp), style = MaterialTheme.typography.labelSmall) }
-            if (emojiOpen) {
-                Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(horizontal = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                    listOf("👍", "❤️", "🙂", "😂", "🎉", "🙏", "👋").forEach { symbol ->
-                        TextButton(onClick = {
-                            if (draft.length + symbol.length <= MAX_DRAFT) draft += symbol
-                            emojiOpen = false
-                        }) { Text(symbol, style = MaterialTheme.typography.titleLarge) }
-                    }
-                }
-            }
-            HorizontalDivider(color = colors.primary.copy(alpha = .16f))
-            Row(
-                Modifier.fillMaxWidth().background(colors.background).padding(horizontal = 8.dp, vertical = 6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Box {
-                    ChatIcon("More composer actions", "M12 4v16 M4 12h16") { composerMenu = true }
-                    DropdownMenu(expanded = composerMenu, onDismissRequest = { composerMenu = false }) {
-                        DropdownMenuItem(text = { Text("Attachments in synced chat") },
-                            onClick = { composerMenu = false; openSynced() })
-                        DropdownMenuItem(text = { Text("Copy draft") }, enabled = draft.isNotBlank(),
-                            onClick = { composerMenu = false; copyDraft() })
-                    }
-                }
-                OutlinedTextField(
-                    value = draft,
-                    onValueChange = { draft = it.take(MAX_DRAFT); status = null },
-                    placeholder = { Text("Message draft") },
-                    trailingIcon = {
-                        ChatIcon("Emoji", "M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M8 10v1 M16 10v1 M8 14q4 5 8 0",
-                            active = emojiOpen) { emojiOpen = !emojiOpen }
-                    },
-                    shape = RoundedCornerShape(22.dp),
-                    maxLines = 4,
-                    modifier = Modifier.weight(1f),
-                )
-                ChatIcon("Save draft", "M4 3h13l3 3v15H4z M8 3v6h8V3 M8 21v-8h8v8",
-                    active = conversation.draft != draft, enabled = !saving && conversation.draft != draft,
-                ) {
-                    val updated = conversation.copy(draft = draft, updatedAt = System.currentTimeMillis())
-                    persist(conversations.map { if (it.id == updated.id) updated else it }) {
-                        selected = updated
-                        status = "Draft saved on this device."
-                    }
-                }
-            }
-        }
-    }
-    if (newChat) {
-        val normalized = recipient.trim().lowercase(Locale.ROOT)
-        AlertDialog(
-            onDismissRequest = { newChat = false },
-            title = { Text("New message") },
-            text = {
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(value = name, onValueChange = { name = it.take(60) }, label = { Text("Local name") },
-                        singleLine = true)
-                    OutlinedTextField(value = recipient, onValueChange = { recipient = it.take(100) },
-                        label = { Text("Recipient public device ID") }, singleLine = true)
-                }
-            },
-            confirmButton = {
-                TextButton(enabled = deviceIdPattern.matches(normalized) && !saving, onClick = {
-                    val existing = conversations.firstOrNull { it.id == normalized }
-                    if (existing != null) {
-                        newChat = false
-                        select(existing)
-                    } else {
-                        val contact = LocalConversation(normalized, name.trim().ifBlank { normalized.take(8) }, updatedAt = System.currentTimeMillis())
-                        persist(listOf(contact) + conversations) {
-                            newChat = false
-                            name = ""
-                            recipient = ""
-                            select(contact)
-                        }
-                    }
-                }) { Text("Open local composer") }
-            },
-            dismissButton = { TextButton(onClick = { newChat = false }) { Text("Cancel") } },
-        )
-    }
-    if (confirmDiscard) {
-        AlertDialog(onDismissRequest = { confirmDiscard = false }, title = { Text("Discard unsaved edits?") },
-            confirmButton = {
-                TextButton(onClick = { confirmDiscard = false; selected = null }) { Text("Discard edits") }
-            }, dismissButton = { TextButton(onClick = { confirmDiscard = false }) { Text("Keep editing") } })
-    }
-    if (confirmRemove && conversation != null) {
-        AlertDialog(onDismissRequest = { confirmRemove = false }, title = { Text("Remove local contact and draft?") },
-            confirmButton = {
-                TextButton(enabled = !saving, onClick = {
-                    persist(conversations.filterNot { it.id == conversation.id }) {
-                        confirmRemove = false
-                        selected = null
-                    }
-                }) { Text("Remove") }
-            }, dismissButton = { TextButton(onClick = { confirmRemove = false }) { Text("Cancel") } })
+        ChatList(current, chats.values.filter { it.peer !in hidden && !it.removed }, status, onOpened, onOpenWeb, modifier)
     }
 }
 
+@Composable
+private fun ChatList(
+    messenger: Messenger, chats: List<Chat>, status: Messenger.Status, onOpen: (String) -> Unit, onOpenWeb: (Uri) -> Unit, modifier: Modifier,
+) {
+    val colors = MaterialTheme.colorScheme
+    val scope = rememberCoroutineScope()
+    var filter by rememberSaveable { mutableStateOf("") }
+    var adding by rememberSaveable { mutableStateOf(false) }
+    val context = LocalContext.current
+    val watch = context.echo.watch
+    var notices by remember { mutableStateOf(watch.enabled && Notices.allowed(context)) }
+    val ask = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { granted ->
+        watch.enabled = granted
+        notices = granted
+    }
+    val sorted = remember(chats, filter) {
+        chats.filter { chat ->
+            filter.isBlank() || chat.title().contains(filter.trim(), true) || chat.messages.any { it.visible && messagePreview(it.text).contains(filter.trim(), true) }
+        }.sortedByDescending { chat -> chat.messages.lastOrNull(ChatMessage::visible)?.at ?: 0 }
+    }
+    Column(modifier) {
+        Row(Modifier.padding(horizontal = 12.dp, vertical = 6.dp), verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(filter, { filter = it }, Modifier.weight(1f), placeholder = { Text("Search messages") }, singleLine = true,
+                leadingIcon = { EchoLineIcon(EchoShortcut.Search.path, colors.onSurfaceVariant, 19.dp) }, shape = RoundedCornerShape(10.dp))
+            EchoButton(onClick = { adding = true }) { Text("New") }
+        }
+        StatusLine(messenger, status)
+        LazyColumn(Modifier.weight(1f).fillMaxWidth()) {
+            if (!notices && chats.isNotEmpty()) item {
+                EchoPanel(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                    Row(Modifier.padding(start = 12.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Get a notification when somebody writes to you", Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium)
+                        TextButton(onClick = {
+                            if (Notices.allowed(context)) { watch.enabled = true; notices = true }
+                            else ask.launch(android.Manifest.permission.POST_NOTIFICATIONS)
+                        }) { Text("Turn on") }
+                    }
+                }
+            }
+            if (sorted.isEmpty()) item {
+                EchoNotice(if (filter.isBlank()) "No messages yet. Start one with a person’s profile link or account ID, or from a reply they wrote." else "No matches.")
+            }
+            items(sorted, key = Chat::peer) { chat ->
+                val last = chat.messages.lastOrNull(ChatMessage::visible)
+                Row(Modifier.fillMaxWidth().clickable { onOpen(chat.peer) }.padding(horizontal = 14.dp, vertical = 9.dp),
+                    verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(11.dp)) {
+                    ChatAvatar(chat.title())
+                    Column(Modifier.weight(1f)) {
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalAlignment = Alignment.CenterVertically) {
+                            Text(chat.title(), Modifier.weight(1f), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold,
+                                maxLines = 1, overflow = TextOverflow.Ellipsis)
+                            if (last != null) Text(ageLabel(last.at), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                        }
+                        Text(
+                            when {
+                                chat.draft.isNotBlank() -> "Draft: " + chat.draft
+                                last == null -> "No messages yet"
+                                else -> (if (last.outgoing) "You: " else "") + messagePreview(last.text)
+                            },
+                            color = if (chat.unread > 0) colors.onSurface else colors.onSurfaceVariant,
+                            fontWeight = if (chat.unread > 0) FontWeight.Bold else FontWeight.Normal,
+                            style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                    }
+                    if (chat.unread > 0) Box(Modifier.background(colors.primary, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp)
+                        .semantics { contentDescription = plural(chat.unread.toLong(), "new message") }) {
+                        Text(chat.unread.coerceAtMost(99).toString(), color = colors.onPrimary, style = MaterialTheme.typography.labelMedium)
+                    }
+                }
+            }
+            item {
+                TextButton(onClick = { onOpenWeb(echoUri("chatrooms")) }, modifier = Modifier.padding(6.dp)) { Text("Group rooms on the web") }
+            }
+        }
+    }
+    if (adding) {
+        var who by remember { mutableStateOf("") }
+        var name by remember { mutableStateOf("") }
+        val account = accountFrom(who)
+        val mine = LocalContext.current.echo.accountId
+        AlertDialog(
+            onDismissRequest = { adding = false },
+            title = { Text("New message") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    OutlinedTextField(who, { who = it.take(300) }, label = { Text("Profile link or account ID") }, maxLines = 3)
+                    OutlinedTextField(name, { name = it.take(60) }, label = { Text("Name, only for you") }, singleLine = true)
+                    if (who.isNotBlank() && account == null) Text("This contains no account ID.", color = colors.error)
+                    if (account != null && account == mine) Text("This is your own account.", color = colors.error)
+                }
+            },
+            confirmButton = {
+                TextButton(enabled = account != null && account != mine, onClick = {
+                    scope.launch {
+                        messenger.open(checkNotNull(account), name)
+                        adding = false
+                        onOpen(account)
+                    }
+                }) { Text("Continue") }
+            },
+            dismissButton = { TextButton(onClick = { adding = false }) { Text("Cancel") } },
+        )
+    }
+}
+
+@Composable
+private fun StatusLine(messenger: Messenger, status: Messenger.Status) {
+    val scope = rememberCoroutineScope()
+    var moving by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf(false) }
+    when (status) {
+        Messenger.Status.Online -> Unit
+        Messenger.Status.OtherDevice -> {
+            EchoPanel(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("Messages are active on another device", style = MaterialTheme.typography.titleSmall)
+                    Text("This account gets its messages in a browser or on another phone. You can move them here. The other device then stops receiving, and people you wrote with are asked to confirm the change.")
+                    EchoButton(onClick = { moving = true }) { Text("Use this phone") }
+                    if (problem) Text("Couldn’t reach the relay. Try again.", color = MaterialTheme.colorScheme.error)
+                }
+            }
+            if (moving) AlertDialog(
+                onDismissRequest = { moving = false },
+                title = { Text("Move messages to this phone?") },
+                text = { Text("Older messages stay on the other device and can’t be copied.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        moving = false
+                        problem = false
+                        scope.launch {
+                            try {
+                                messenger.useThisDevice()
+                            } catch (_: IOException) {
+                                problem = true
+                            }
+                        }
+                    }) { Text("Move here") }
+                },
+                dismissButton = { TextButton(onClick = { moving = false }) { Text("Cancel") } },
+            )
+        }
+        else -> Text(if (status == Messenger.Status.Connecting) "Connecting…" else "Offline. Messages are sent when you’re connected again.",
+            Modifier.padding(horizontal = 14.dp, vertical = 2.dp), color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+    }
+}
+
+@Composable
+private fun ChatThread(messenger: Messenger, chat: Chat, status: Messenger.Status, modifier: Modifier, onClose: () -> Unit, onHide: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val services = context.echo
+    val scope = rememberCoroutineScope()
+    val typing by messenger.typing.collectAsState()
+    var draft by rememberSaveable(chat.peer) { mutableStateOf(chat.draft) }
+    var menu by remember { mutableStateOf(false) }
+    var dialog by remember { mutableStateOf<String?>(null) }
+    var sending by remember { mutableStateOf(false) }
+    var problem by remember { mutableStateOf<String?>(null) }
+    var typedAt by remember { mutableLongStateOf(0L) }
+    val messages = remember(chat.messages) { chat.messages.filter(ChatMessage::visible).asReversed() }
+    val list = rememberLazyListState()
+    LaunchedEffect(messages.firstOrNull()?.id) {
+        // Somebody reading older messages stays where they are, unless they wrote the new one.
+        if (messages.firstOrNull()?.outgoing == true || list.firstVisibleItemIndex <= 2) list.animateScrollToItem(0)
+    }
+
+    fun close() {
+        services.scope.launch { messenger.saveDraft(chat.peer, draft) }
+        onClose()
+    }
+    BackHandler(onBack = ::close)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(chat.unread, lifecycle) {
+        // An open conversation in the background has not been read by anybody.
+        lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            Notices.clearChat(context, chat.peer)
+            if (chat.unread > 0) messenger.markRead(chat.peer)
+        }
+    }
+    DisposableEffect(chat.peer) {
+        services.openChat = chat.peer
+        onDispose { services.openChat = null }
+    }
+    val picker = rememberLauncherForActivityResult(ActivityResultContracts.PickVisualMedia()) { source ->
+        if (source != null) scope.launch {
+            sending = true
+            problem = services.sendPhoto(chat.peer, source)
+            sending = false
+        }
+    }
+
+    Column(modifier.navigationBarsPadding().imePadding()) {
+        Row(Modifier.fillMaxWidth().background(colors.background).padding(horizontal = 4.dp, vertical = 5.dp),
+            verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ChatIcon("Back", "M20 12H4 M10 6l-6 6 6 6", onClick = ::close)
+            ChatAvatar(chat.title())
+            Column(Modifier.weight(1f)) {
+                Text(chat.title(), style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                Text(if (chat.peer in typing) "Typing…" else "End-to-end encrypted", color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
+            }
+            Box {
+                ChatIcon("Conversation options", "M12 5v1 M12 11.5v1 M12 18v1") { menu = true }
+                DropdownMenu(menu, { menu = false }) {
+                    listOf("name" to "Change name", "safety" to "Compare security code", "delete" to "Delete messages", "hide" to "Hide this person").forEach { (key, label) ->
+                        DropdownMenuItem(text = { Text(label) }, onClick = { menu = false; dialog = key })
+                    }
+                }
+            }
+        }
+        HorizontalDivider(color = colors.primary.copy(alpha = .16f))
+        if (status != Messenger.Status.Online) StatusLine(messenger, status)
+        if (chat.identityChanged) EchoPanel(Modifier.fillMaxWidth().padding(10.dp)) {
+            Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                Text("${chat.title()} uses a new device", style = MaterialTheme.typography.titleSmall)
+                Text("That happens with a new phone or a cleared browser. It can also mean that somebody else has their recovery phrase. Ask them some other way if you’re not sure.")
+                EchoButton(onClick = { scope.launch { messenger.acceptNewIdentity(chat.peer) } }) { Text("Accept the new device") }
+            }
+        }
+        LazyColumn(Modifier.weight(1f).fillMaxWidth(), list, reverseLayout = true, contentPadding = PaddingValues(horizontal = 12.dp, vertical = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(5.dp)) {
+            if (messages.isEmpty()) item { EchoNotice("Nobody but the two of you can read what you write here.") }
+            items(messages.size, key = { messages[it].id }) { index ->
+                val message = messages[index]
+                val older = messages.getOrNull(index + 1)
+                Column(Modifier.fillMaxWidth()) {
+                    if (older == null || !sameDay(older.at, message.at)) Text(
+                        DateUtils.formatDateTime(context, message.at, DateUtils.FORMAT_SHOW_DATE or DateUtils.FORMAT_SHOW_WEEKDAY),
+                        Modifier.align(Alignment.CenterHorizontally).padding(vertical = 8.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+                    MessageBubble(message, onRetry = { scope.launch { messenger.retry(chat.peer, message.id) } })
+                }
+            }
+        }
+        if (sending) LinearProgressIndicator(Modifier.fillMaxWidth())
+        problem?.let { Text(it, Modifier.padding(horizontal = 14.dp, vertical = 4.dp), color = colors.error, style = MaterialTheme.typography.labelMedium) }
+        HorizontalDivider(color = colors.primary.copy(alpha = .16f))
+        Row(Modifier.fillMaxWidth().background(colors.background).padding(horizontal = 8.dp, vertical = 6.dp),
+            verticalAlignment = Alignment.Bottom, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            ChatIcon("Send a photo", "M3 5h18v14H3z M3 16l5-5 4 4 3-3 6 6 M15 9v.5", enabled = !sending) {
+                picker.launch(PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+            }
+            OutlinedTextField(draft, {
+                draft = it.take(Messenger.MAX_TEXT)
+                val now = System.currentTimeMillis()
+                if (draft.isNotBlank() && now - typedAt > 4_000) {
+                    typedAt = now
+                    messenger.sendTyping(chat.peer)
+                }
+            }, Modifier.weight(1f), placeholder = { Text("Message") }, maxLines = 5, shape = RoundedCornerShape(20.dp),
+                keyboardOptions = KeyboardOptions(capitalization = KeyboardCapitalization.Sentences))
+            ChatIcon("Send", "M4 12l16-8-6 16-3-6z", active = draft.isNotBlank(), enabled = draft.isNotBlank()) {
+                val text = draft
+                draft = ""
+                services.scope.launch { messenger.send(chat.peer, text) }
+            }
+        }
+    }
+
+    when (dialog) {
+        "name" -> {
+            var name by remember { mutableStateOf(chat.name) }
+            AlertDialog({ dialog = null }, title = { Text("Name, only for you") },
+                text = { OutlinedTextField(name, { name = it.take(60) }, singleLine = true) },
+                confirmButton = { TextButton(onClick = { scope.launch { messenger.rename(chat.peer, name) }; dialog = null }) { Text("Save") } },
+                dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } })
+        }
+        "safety" -> AlertDialog({ dialog = null }, title = { Text("Security code") },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                    val code = chat.safetyNumber
+                    if (code == null) Text("The code appears once the first message has been exchanged.")
+                    else {
+                        Text(code.split(' ').chunked(4).joinToString("\n") { it.joinToString("  ") }, fontFamily = FontFamily.Monospace,
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("If ${chat.title()} sees the same numbers, nobody is listening in.")
+                    }
+                    Text(chat.peer, fontFamily = FontFamily.Monospace, style = MaterialTheme.typography.labelSmall, color = colors.onSurfaceVariant)
+                }
+            },
+            confirmButton = { TextButton(onClick = { dialog = null }) { Text("Done") } },
+            dismissButton = { TextButton(onClick = { copyText(context, "Echo security code", chat.safetyNumber ?: chat.peer) }) { Text("Copy") } })
+        "delete", "hide" -> {
+            val hide = dialog == "hide"
+            AlertDialog({ dialog = null }, title = { Text(if (hide) "Hide this person?" else "Delete these messages?") },
+                text = { Text(if (hide) "You won’t see their messages, posts or replies. Undo it in App settings." else "They are deleted on this phone only.") },
+                confirmButton = {
+                    TextButton(onClick = {
+                        dialog = null
+                        if (hide) onHide() else {
+                            draft = ""
+                            services.scope.launch { messenger.delete(chat.peer) }
+                            onClose()
+                        }
+                    }) { Text(if (hide) "Hide" else "Delete") }
+                },
+                dismissButton = { TextButton(onClick = { dialog = null }) { Text("Cancel") } })
+        }
+    }
+}
+
+private fun sameDay(a: Long, b: Long): Boolean {
+    val zone = java.time.ZoneId.systemDefault()
+    fun day(time: Long) = java.time.Instant.ofEpochMilli(time).atZone(zone).toLocalDate()
+    return day(a) == day(b)
+}
+
+@Composable
+private fun MessageBubble(message: ChatMessage, onRetry: () -> Unit) {
+    val colors = MaterialTheme.colorScheme
+    val context = LocalContext.current
+    val haptics = LocalHapticFeedback.current
+    val attachment = remember(message.id) { Attachment.read(message.text) }
+    var menu by remember { mutableStateOf(false) }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = if (message.outgoing) Arrangement.End else Arrangement.Start) {
+        Box {
+            Surface(
+                color = if (message.outgoing) colors.primary else colors.surfaceContainerHigh,
+                contentColor = if (message.outgoing) colors.onPrimary else colors.onSurface,
+                shape = RoundedCornerShape(16.dp, 16.dp, if (message.outgoing) 4.dp else 16.dp, if (message.outgoing) 16.dp else 4.dp),
+                modifier = Modifier.widthIn(max = 310.dp).combinedClickable(onLongClickLabel = "Message options", onLongClick = {
+                    haptics.performHapticFeedback(HapticFeedbackType.LongPress)
+                    menu = true
+                }) { },
+            ) {
+                Column(Modifier.padding(horizontal = 12.dp, vertical = 7.dp)) {
+                    if (attachment != null) AttachmentView(attachment) else Text(message.text, style = MaterialTheme.typography.bodyLarge)
+                    val state = when {
+                        !message.outgoing -> ""
+                        message.error.isNotEmpty() && message.delivery != Delivery.Delivered -> " · not sent"
+                        message.delivery == Delivery.Waiting -> " · waiting"
+                        message.delivery == Delivery.OnRelay -> " · sent"
+                        message.delivery == Delivery.Delivered -> " · delivered"
+                        else -> " · not sent"
+                    }
+                    Text(DateUtils.formatDateTime(context, message.at, DateUtils.FORMAT_SHOW_TIME) + state,
+                        Modifier.align(Alignment.End), style = MaterialTheme.typography.labelSmall,
+                        color = if (message.outgoing) colors.onPrimary.copy(alpha = .75f) else colors.onSurfaceVariant)
+                }
+            }
+            DropdownMenu(menu, { menu = false }) {
+                if (attachment == null) DropdownMenuItem(text = { Text("Copy") }, onClick = { menu = false; copyText(context, "Echo message", message.text, secret = true) })
+                if (message.outgoing && message.delivery != Delivery.Delivered) DropdownMenuItem(text = { Text("Send again") }, onClick = { menu = false; onRetry() })
+                DropdownMenuItem(text = { Text("Close") }, onClick = { menu = false })
+            }
+        }
+    }
+    if (message.error.isNotEmpty() && message.delivery != Delivery.Delivered) Text(message.error, Modifier.fillMaxWidth().padding(end = 4.dp),
+        color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall, textAlign = androidx.compose.ui.text.style.TextAlign.End)
+}
+
+@Composable
+private fun AttachmentView(attachment: Attachment) {
+    val context = LocalContext.current
+    val services = context.echo
+    val scope = rememberCoroutineScope()
+    var image by remember(attachment.id) { mutableStateOf<ImageBitmap?>(null) }
+    var problem by remember(attachment.id) { mutableStateOf<String?>(null) }
+    val save = rememberLauncherForActivityResult(ActivityResultContracts.CreateDocument(attachment.type.ifBlank { "application/octet-stream" })) { target ->
+        if (target != null) scope.launch {
+            problem = withContext(Dispatchers.IO) {
+                try {
+                    val content = attachment.open(services.relays, services.attachmentCache)
+                    context.contentResolver.openOutputStream(target)?.use { it.write(content) }
+                    null
+                } catch (error: IOException) {
+                    error.message
+                }
+            }
+        }
+    }
+    if (attachment.isImage) LaunchedEffect(attachment.id) {
+        try {
+            image = withContext(Dispatchers.IO) { decodeBounded(attachment.open(services.relays, services.attachmentCache)) }
+            if (image == null) problem = "This photo can’t be shown."
+        } catch (error: IOException) {
+            problem = error.message
+        }
+    }
+    val shown = image
+    when {
+        problem != null -> Text(problem.orEmpty())
+        shown != null -> androidx.compose.foundation.Image(shown, attachment.name, Modifier.heightIn(max = 320.dp).clip(RoundedCornerShape(10.dp)))
+        attachment.isImage -> CircularProgressIndicator(Modifier.padding(20.dp).size(24.dp), color = androidx.compose.material3.LocalContentColor.current, strokeWidth = 2.dp)
+        else -> Column {
+            Text(attachment.name.ifBlank { "File" }, fontWeight = FontWeight.Bold)
+            Text(android.text.format.Formatter.formatShortFileSize(context, attachment.size), style = MaterialTheme.typography.labelMedium)
+            TextButton(onClick = { save.launch(attachment.name.ifBlank { "file" }) }) { Text("Save", color = androidx.compose.material3.LocalContentColor.current) }
+        }
+    }
+}
+
+/** Decodes at screen size, so that a huge picture from somebody else cannot use up the memory. */
+private fun decodeBounded(content: ByteArray): ImageBitmap? {
+    val bounds = android.graphics.BitmapFactory.Options().apply { inJustDecodeBounds = true }
+    android.graphics.BitmapFactory.decodeByteArray(content, 0, content.size, bounds)
+    var sample = 1
+    while (maxOf(bounds.outWidth, bounds.outHeight) / sample > 1_600) sample *= 2
+    return android.graphics.BitmapFactory.decodeByteArray(content, 0, content.size,
+        android.graphics.BitmapFactory.Options().apply { inSampleSize = sample })?.asImageBitmap()
+}
 
 @Composable
 private fun ChatAvatar(name: String) {
     val colors = MaterialTheme.colorScheme
-    val initials = name.trim().split(Regex("\\s+")).mapNotNull { word ->
-        word.firstOrNull(Char::isLetterOrDigit)?.uppercaseChar()
-    }.take(2).joinToString("").ifEmpty { "?" }
-    Box(
-        Modifier.size(42.dp).background(colors.primary, RoundedCornerShape(12.dp)),
-        contentAlignment = Alignment.Center,
-    ) {
-        Text(initials, color = colors.onPrimary, fontWeight = FontWeight.Bold,
-            style = MaterialTheme.typography.titleMedium)
+    val initials = name.trim().split(Regex("\\s+")).mapNotNull { word -> word.firstOrNull(Char::isLetterOrDigit)?.uppercaseChar() }
+        .take(2).joinToString("").ifEmpty { "?" }
+    Box(Modifier.size(42.dp).background(colors.primary, RoundedCornerShape(12.dp)), contentAlignment = Alignment.Center) {
+        Text(initials, color = colors.onPrimary, fontWeight = FontWeight.Bold, style = MaterialTheme.typography.titleMedium)
     }
 }
-
-
-private const val CHAT_SEARCH = "M10 3a7 7 0 1 0 0 14 7 7 0 0 0 0-14z M15 15l6 6"
-private const val CHAT_CLOSE = "M5 5l14 14 M19 5 5 19"
 
 @Composable
 private fun ChatIcon(label: String, path: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
-    val shape = EchoControlShape
-    IconButton(
-        onClick = onClick,
-        enabled = enabled,
-        modifier = Modifier.size(44.dp)
-            .background(if (active) colors.primary else Color.Transparent, shape)
-            .border(1.dp, colors.outlineVariant, shape)
-            .semantics { contentDescription = label },
-    ) {
+    IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)
+        .background(if (active) colors.primary else Color.Transparent, EchoControlShape)
+        .then(if (active) Modifier else Modifier.border(1.dp, colors.outlineVariant, EchoControlShape))
+        .semantics { contentDescription = label }) {
         EchoLineIcon(path, when {
             !enabled -> colors.onSurfaceVariant.copy(alpha = .42f)
             active -> colors.onPrimary
             else -> colors.onSurface
         }, 20.dp)
+    }
+}
+
+/** Contacts and drafts from versions of the app that could not send messages yet. */
+internal suspend fun importOldDrafts(context: Context, messenger: Messenger) = withContext(Dispatchers.IO) {
+    val old = SealedFile(context, "chat-drafts-v1.json", "echo-mobile-chat-drafts-v1")
+    if (!old.exists) return@withContext
+    try {
+        val rows = org.json.JSONArray(old.read()?.toString(Charsets.UTF_8) ?: return@withContext)
+        for (index in 0 until rows.length()) {
+            val row = rows.getJSONObject(index)
+            val peer = accountFrom(row.getString("id")) ?: continue
+            messenger.open(peer, row.optString("name"))
+            messenger.saveDraft(peer, row.optString("draft"))
+        }
+        old.delete()
+    } catch (_: java.security.GeneralSecurityException) {
+        // The file stays where it is.
+    } catch (_: org.json.JSONException) {
     }
 }

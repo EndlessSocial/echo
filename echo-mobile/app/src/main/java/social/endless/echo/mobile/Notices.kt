@@ -6,6 +6,8 @@ import android.app.Notification
 import android.app.NotificationChannel
 import android.app.NotificationManager
 import android.app.PendingIntent
+import android.app.RemoteInput
+import android.content.BroadcastReceiver
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -22,10 +24,14 @@ import social.endless.echo.mobile.core.Job
 import social.endless.echo.mobile.core.JobState
 import social.endless.echo.mobile.core.JsonFile
 import social.endless.echo.mobile.core.NAMESPACE
+import social.endless.echo.mobile.core.SignatureState
 import social.endless.echo.mobile.core.asFields
 import social.endless.echo.mobile.core.commentIndexSoul
 import social.endless.echo.mobile.core.long
 import social.endless.echo.mobile.core.text
+import androidx.work.ExistingWorkPolicy
+import androidx.work.OneTimeWorkRequestBuilder
+import kotlinx.coroutines.launch
 import java.io.IOException
 import java.util.concurrent.TimeUnit
 
@@ -46,7 +52,11 @@ internal object Notices {
     fun allowed(context: Context): Boolean = Build.VERSION.SDK_INT < 33 ||
         context.checkSelfPermission(Manifest.permission.POST_NOTIFICATIONS) == PackageManager.PERMISSION_GRANTED
 
-    fun show(context: Context, channel: String, key: String, title: String, text: String, link: Uri) {
+    fun clearChat(context: Context, peer: String) =
+        context.getSystemService(NotificationManager::class.java).cancel("chat:$peer", 1)
+
+    /** [replyTo] adds a field to answer a private message from the notification itself. */
+    fun show(context: Context, channel: String, key: String, title: String, text: String, link: Uri, replyTo: String? = null) {
         if (!allowed(context)) return
         val open = Intent(Intent.ACTION_VIEW, link, context, MainActivity::class.java)
         val notification = Notification.Builder(context, channel)
@@ -57,7 +67,18 @@ internal object Notices {
             .setVisibility(Notification.VISIBILITY_PRIVATE)
             .setContentIntent(PendingIntent.getActivity(context, key.hashCode(), open,
                 PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE))
-            .setAutoCancel(true).build()
+            .setAutoCancel(true)
+            .apply {
+                if (replyTo == null) return@apply
+                setCategory(Notification.CATEGORY_MESSAGE)
+                val answer = Intent(context, ReplyReceiver::class.java).setData(link).putExtra("peer", replyTo)
+                // The system writes the typed text into this intent, so it has to be mutable. It names its receiver explicitly.
+                val flags = PendingIntent.FLAG_UPDATE_CURRENT or if (Build.VERSION.SDK_INT >= 31) PendingIntent.FLAG_MUTABLE else 0
+                val action = Notification.Action.Builder(null, "Reply", PendingIntent.getBroadcast(context, 0, answer, flags))
+                    .addRemoteInput(RemoteInput.Builder("text").setLabel("Message").build())
+                if (Build.VERSION.SDK_INT >= 31) action.setAuthenticationRequired(true)
+                addAction(action.build())
+            }.build()
         context.getSystemService(NotificationManager::class.java).notify(key, 1, notification)
     }
 }
@@ -137,15 +158,16 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
         due.forEach { thread ->
             try {
                 val rows = services.relays.nodes(commentIndexSoul(thread.id) + "/").body["results"] as? List<*>
+                // A time far ahead would silence every later reply, so such entries do not count.
                 val fresh = rows.orEmpty().mapNotNull { it.asFields()?.get("data").asFields() }
-                    .filter { it.long("createdAt") > thread.checkedAt }.sortedBy { it.long("createdAt") }
-                var shown = 0
+                    .filter { it.long("createdAt") in thread.checkedAt + 1..now + 120_000 }.sortedBy { it.long("createdAt") }
+                val hidden = preferences.getStringSet("hidden-people", emptySet()).orEmpty()
                 for (entry in fresh.takeLast(5)) {
-                    val comment = services.relays.node("$NAMESPACE/comments/" + entry.text("commentId")) ?: continue
-                    if (comment.text("authorId") == me || comment["deleted"] == true || comment["isEncrypted"] == true) continue
-                    Notices.show(app, Notices.REPLIES, "reply:" + entry.text("commentId"), "New reply: " + thread.title,
-                        comment.text("content"), link(thread))
-                    shown++
+                    val comment = services.relays.node("$NAMESPACE/comments/" + entry.text("commentId"))
+                        ?.let { readComment(it, thread.id) } ?: continue
+                    if (comment.authorId == me || comment.authorId in hidden || comment.deleted ||
+                        comment.signature != SignatureState.Verified || comment.createdAt <= thread.checkedAt) continue
+                    Notices.show(app, Notices.REPLIES, "reply:" + comment.id, "New reply: " + thread.title, comment.content, link(thread))
                 }
                 val ended = thread.endsAt in 1..now
                 if (ended) Notices.show(app, Notices.POLLS, "ended:" + thread.id, "Poll ended", thread.title, link(thread))
@@ -163,6 +185,47 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
 }
 
 class WatchWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
-    override suspend fun doWork(): Result =
-        if (applicationContext.echo.watch.check() || runAttemptCount >= 2) Result.success() else Result.retry()
+    override suspend fun doWork(): Result {
+        applicationContext.echo.checkMessages()
+        return if (applicationContext.echo.watch.check() || runAttemptCount >= 2) Result.success() else Result.retry()
+    }
+}
+
+/** Sends what was typed into a message notification. */
+class ReplyReceiver : BroadcastReceiver() {
+    override fun onReceive(context: Context, intent: Intent) {
+        val text = RemoteInput.getResultsFromIntent(intent)?.getCharSequence("text")?.toString().orEmpty()
+        val peer = intent.getStringExtra("peer") ?: return
+        val services = context.echo
+        val pending = goAsync()
+        services.scope.launch {
+            try {
+                services.openMessages()
+                services.messenger.value?.run {
+                    send(peer, text)
+                    markRead(peer)
+                }
+                Notices.clearChat(context, peer)
+                MessageWorker.schedule(context)
+            } finally {
+                pending.finish()
+            }
+        }
+    }
+}
+
+/** Delivers messages that were written just before the app was closed. */
+class MessageWorker(context: Context, parameters: WorkerParameters) : CoroutineWorker(context, parameters) {
+    override suspend fun doWork(): Result {
+        val services = applicationContext.echo
+        services.checkMessages()
+        return if (services.messenger.value?.unsent == true && runAttemptCount < 8) Result.retry() else Result.success()
+    }
+
+    companion object {
+        fun schedule(context: Context) {
+            WorkManager.getInstance(context).enqueueUniqueWork("messages", ExistingWorkPolicy.REPLACE,
+                OneTimeWorkRequestBuilder<MessageWorker>().setConstraints(Constraints(requiredNetworkType = NetworkType.CONNECTED)).build())
+        }
+    }
 }

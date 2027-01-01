@@ -194,7 +194,7 @@ internal fun MobileSettings(
             }
             Text("Notifications and privacy", style = MaterialTheme.typography.titleLarge)
             SettingSwitch(
-                "Replies and poll results",
+                "Messages, replies and poll results",
                 "The phone looks for news about every 30 minutes. No push company is involved.",
                 notices,
             ) { on ->
@@ -209,6 +209,10 @@ internal fun MobileSettings(
                 else "Set a screen lock in Android’s settings first.",
                 appearance.appLock,
             ) { if (secure || appearance.appLock) lock() }
+            val widgets = android.appwidget.AppWidgetManager.getInstance(context)
+            if (widgets.isRequestPinAppWidgetSupported) EchoOutlinedButton(onClick = {
+                widgets.requestPinAppWidget(android.content.ComponentName(context, FeedWidget::class.java), null, null)
+            }) { Text("Add newest posts to the home screen") }
             if (appearance.hidden.isNotEmpty()) EchoOutlinedButton(onClick = appearance::showEverybody) {
                 Text("Show ${appearance.hidden.size} hidden " + if (appearance.hidden.size == 1) "person" else "people")
             }

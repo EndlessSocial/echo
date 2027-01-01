@@ -342,6 +342,17 @@ internal data class Block(
     }
 }
 
+/** A profile read from a relay, only if the account itself signed exactly these fields. */
+internal fun verifiedProfile(fields: Map<String, Any?>?, account: String): Map<String, Any?>? {
+    val signed = (fields ?: return null) - "_"
+    val rest = signed - setOf("_sig", "_pub", "_hash")
+    val canonical = Js.canonical(rest)
+    return rest.takeIf {
+        signed["_pub"] == account && rest["id"] == account && rest["publicKey"] == account &&
+            signed["_hash"] == sha256Hex(canonical) && verifyText(canonical, signed.text("_sig"), account)
+    }
+}
+
 internal enum class SignatureState { Verified, Invalid, Unsigned }
 
 /** Verified means: unchanged, and signed by the key that is named as the author. */

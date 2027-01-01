@@ -98,6 +98,16 @@ class CoreTest {
         assertEquals(SignatureState.Unsigned, commentSignature(fields - "contentSignature"))
     }
 
+    @Test
+    fun profilesMustBeSignedByTheirAccount() {
+        val id = key.publicKey
+        val fields = signer.profile(mapOf("id" to id, "publicKey" to id, "displayName" to "Ann")).fields
+        assertEquals("Ann", verifiedProfile(fields + ("_" to "gun"), id)!!["displayName"])
+        assertNull(verifiedProfile(fields + ("displayName" to "Eve"), id))
+        assertNull(verifiedProfile(fields, "0".repeat(64)))
+        assertNull(verifiedProfile(fields - "_sig", id))
+    }
+
     /** Written for `tools/check-records.mjs`, which runs the relay's own validators over them. */
     @Test
     fun exportRecordsForRelayValidators() {

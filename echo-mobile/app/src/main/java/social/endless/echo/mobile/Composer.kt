@@ -75,14 +75,16 @@ private val durations = listOf("1 hour" to 3_600_000L, "1 day" to 86_400_000L, "
     "1 week" to 7 * 86_400_000L, "30 days" to 30 * 86_400_000L)
 
 /** Shrinks a photo and writes it again as plain JPEG, which also leaves out where and when it was taken. */
-internal fun preparePhoto(context: Context, source: Uri, folder: File): String {
+internal fun preparePhoto(
+    context: Context, source: Uri, folder: File, edge: Int = MAX_PHOTO_EDGE, bytes: Int = MAX_PHOTO_BYTES,
+): String {
     val resolver = context.contentResolver
     val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
     (resolver.openInputStream(source) ?: throw IOException("No photo")).use { BitmapFactory.decodeStream(it, null, bounds) }
     val longest = maxOf(bounds.outWidth, bounds.outHeight)
     if (longest <= 0) throw IOException("Not a photo")
     var sample = 1
-    while (longest / (sample * 2) >= MAX_PHOTO_EDGE) sample *= 2
+    while (longest / (sample * 2) >= edge) sample *= 2
     val rough = (resolver.openInputStream(source) ?: throw IOException("No photo")).use {
         BitmapFactory.decodeStream(it, null, BitmapFactory.Options().apply { inSampleSize = sample })
     } ?: throw IOException("Not a photo")
@@ -98,21 +100,21 @@ internal fun preparePhoto(context: Context, source: Uri, folder: File): String {
     } catch (_: IOException) {
         0f
     }
-    var edge = MAX_PHOTO_EDGE
+    var size = edge
     while (true) {
-        val scale = minOf(1f, edge.toFloat() / maxOf(rough.width, rough.height))
+        val scale = minOf(1f, size.toFloat() / maxOf(rough.width, rough.height))
         val ready = Bitmap.createBitmap(rough, 0, 0, rough.width, rough.height,
             Matrix().apply { postScale(scale, scale); postRotate(turn) }, true)
         for (quality in listOf(82, 70, 58, 46)) {
             val out = ByteArrayOutputStream()
             ready.compress(Bitmap.CompressFormat.JPEG, quality, out)
-            if (out.size() <= MAX_PHOTO_BYTES || (edge <= 300 && quality == 46)) {
+            if (out.size() <= bytes || (size <= 300 && quality == 46)) {
                 val name = "photo-" + randomId(12) + ".jpg"
                 File(folder, name).writeBytes(out.toByteArray())
                 return name
             }
         }
-        edge = edge * 3 / 4
+        size = size * 3 / 4
     }
 }
 

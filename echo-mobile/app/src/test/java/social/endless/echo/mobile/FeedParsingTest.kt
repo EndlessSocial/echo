@@ -71,7 +71,9 @@ class FeedParsingTest {
         assertEquals(listOf(3L, 1L), results("voteTrustPolicy" to open, "locked" to false, "showResultsBeforeVoting" to true)?.map { it.votes })
         assertNull(results("voteTrustPolicy" to open, "locked" to false, "showResultsBeforeVoting" to false))
         assertNull(results("voteTrustPolicy" to open, "locked" to true, "showResultsBeforeVoting" to true))
-        assertNull(results("locked" to false, "showResultsBeforeVoting" to true))
+        // Without a policy the web shows results too: src/utils/resultsVisibility.ts.
+        assertEquals(listOf(3L, 1L), results("locked" to false, "showResultsBeforeVoting" to true)?.map { it.votes })
+        assertNull(results("voteTrustPolicy" to JSONObject().put("requiredTier", "verified"), "locked" to false, "showResultsBeforeVoting" to true))
     }
 
     @Test fun imageReferencesAcceptGraphIdsAndCidsOnly() {

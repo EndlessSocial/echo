@@ -3,4 +3,7 @@
     <string name="shortcut_search">Search</string>
     <string name="shortcut_messages">Messages</string>
     <string name="shortcut_saved">Saved</string>
+    <string name="app_short_name">Echo</string>
+    <string name="widget_loading">Loading posts…</string>
+    <string name="widget_description">The newest posts and polls</string>
 </resources>
