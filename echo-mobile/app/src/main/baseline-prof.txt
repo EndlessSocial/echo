@@ -1,0 +1,2 @@
+HSPLsocial/endless/echo/mobile/**->**(**)**
+Lsocial/endless/echo/mobile/**;

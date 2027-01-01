@@ -121,7 +121,6 @@ internal fun MobileResilience(
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
         item {
-            Text("Resilience", style = MaterialTheme.typography.headlineMedium)
             Text("See what is available offline and export your reading list.")
         }
         item {

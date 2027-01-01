@@ -266,5 +266,5 @@ private fun categoryLabel(key: String): String =
         word.replaceFirstChar { it.titlecase(Locale.ROOT) }
     }
 
-private fun spaceCount(count: Int, noun: String): String =
+internal fun spaceCount(count: Int, noun: String): String =
     count.toString() + " " + noun + if (count == 1) "" else "s"

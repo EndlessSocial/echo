@@ -49,7 +49,7 @@ internal fun PostMedia(entry: FeedEntry, openWeb: () -> Unit) {
             TextButton(onClick = openWeb) { Text("Open media on Echo") }
         } else {
             key(attempt) { AsyncImage(
-                model = mediaUrl(currentImage),
+                model = imageModel(currentImage),
                 contentDescription = "Post image ${imageIndex + 1} of ${images.size}",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 420.dp),
@@ -68,7 +68,7 @@ internal fun PostMedia(entry: FeedEntry, openWeb: () -> Unit) {
             EchoVideo(cid, openWeb)
             TextButton(onClick = { videoRequested = false }) { Text("Close video") }
         } else {
-            EchoOutlinedButton(onClick = { videoRequested = true }) { Text("Play video") }
+            PostMediaPreview(entry, playLabel = "Play video") { videoRequested = true }
         }
     }
 }
@@ -116,7 +116,7 @@ private fun EchoVideo(cid: String, openWeb: () -> Unit) {
 
 
 @Composable
-internal fun PostMediaPreview(entry: FeedEntry, onOpen: () -> Unit) {
+internal fun PostMediaPreview(entry: FeedEntry, playLabel: String = "Open video post", onOpen: () -> Unit) {
     val video = entry.videoCid != null
     val poster = if (video) entry.videoPosterCid else entry.imageCids.firstOrNull()
     val automaticMedia = LocalAutomaticMedia.current
@@ -129,13 +129,13 @@ internal fun PostMediaPreview(entry: FeedEntry, onOpen: () -> Unit) {
             .clip(shape)
             .background(colors.surfaceVariant)
             .border(1.dp, colors.onSurfaceVariant.copy(alpha = .2f), shape)
-            .clickable(onClickLabel = if (video) "Open video post" else "Open photo post", onClick = onOpen),
+            .clickable(onClickLabel = if (video) playLabel else "Open photo post", onClick = onOpen),
     ) {
         val loadPoster = poster != null && automaticMedia
         var failed by remember(poster) { mutableStateOf(false) }
         if (loadPoster && !failed) {
             AsyncImage(
-                model = mediaUrl(poster),
+                model = imageModel(poster),
                 contentDescription = if (video) null else "Post photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),
@@ -154,8 +154,8 @@ internal fun PostMediaPreview(entry: FeedEntry, onOpen: () -> Unit) {
 
         val source = if (video && entry.videoSize > 0) {
             android.text.format.Formatter.formatShortFileSize(context, entry.videoSize) + " \u00B7 IPFS"
-        } else if (video) "IPFS video" else "IPFS photo"
-        MediaBadge(source, Modifier.align(Alignment.TopStart))
+        } else if (video) "IPFS video" else null
+        if (source != null) MediaBadge(source, Modifier.align(Alignment.TopStart))
         if (video && entry.videoDuration > 0) {
             val minutes = entry.videoDuration / 60
             val seconds = (entry.videoDuration % 60).toString().padStart(2, '0')

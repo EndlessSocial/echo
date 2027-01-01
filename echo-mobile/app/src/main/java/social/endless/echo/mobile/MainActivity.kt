@@ -12,8 +12,6 @@ import androidx.activity.enableEdgeToEdge
 import androidx.activity.viewModels
 import androidx.browser.customtabs.CustomTabsIntent
 import androidx.core.view.WindowCompat
-import androidx.compose.animation.core.animateFloatAsState
-import androidx.compose.animation.core.tween
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.selection.selectable
 import androidx.compose.foundation.background
@@ -48,6 +46,28 @@ import androidx.compose.ui.semantics.contentDescription
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import android.content.Context
+import androidx.compose.foundation.lazy.LazyListState
+import androidx.compose.foundation.text.KeyboardActions
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.text.selection.SelectionContainer
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
+import androidx.compose.ui.semantics.clearAndSetSemantics
+import androidx.compose.ui.semantics.heading
+import androidx.compose.ui.semantics.onClick
+import androidx.compose.ui.semantics.role
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.LinkAnnotation
+import androidx.compose.ui.text.SpanStyle
+import androidx.compose.ui.text.TextLinkStyles
+import androidx.compose.ui.text.buildAnnotatedString
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.withLink
+import coil3.SingletonImageLoader
+import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
 
 class MainActivity : ComponentActivity() {
@@ -57,6 +77,7 @@ class MainActivity : ComponentActivity() {
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        SingletonImageLoader.setSafe { echoImageLoader(it) }
         if (savedInstanceState == null) receiveIntent(intent)
         enableEdgeToEdge()
         setContent {
@@ -73,7 +94,13 @@ class MainActivity : ComponentActivity() {
                     primary = Color(0xFF3DFF7A),
                     onPrimary = Color.Black,
                     background = Color.Black,
+                    onBackground = Color.White,
                     surface = Color.Black,
+                    surfaceContainerLowest = Color.Black,
+                    surfaceContainerLow = Color(0xFF0B0D0B),
+                    surfaceContainer = Color(0xFF101310),
+                    surfaceContainerHigh = Color(0xFF141814),
+                    surfaceContainerHighest = Color(0xFF1A1F1A),
                     surfaceVariant = Color(0xFF111214),
                     secondaryContainer = Color(0xFF3DFF7A),
                     onSecondaryContainer = Color(0xFF092013),
@@ -85,7 +112,13 @@ class MainActivity : ComponentActivity() {
                     primary = Color(0xFF006D31),
                     onPrimary = Color.White,
                     background = Color(0xFFF5FAF6),
+                    onBackground = Color(0xFF162019),
                     surface = Color(0xFFF0F6F0),
+                    surfaceContainerLowest = Color.White,
+                    surfaceContainerLow = Color(0xFFF2F8F3),
+                    surfaceContainer = Color(0xFFEBF3EC),
+                    surfaceContainerHigh = Color(0xFFE6EFE8),
+                    surfaceContainerHighest = Color(0xFFDFEBE1),
                     surfaceVariant = Color(0xFFDFEBE1),
                     secondaryContainer = Color(0xFFB8F0C6),
                     onSecondaryContainer = Color(0xFF0B2A15),
@@ -198,7 +231,12 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     var selected by remember { mutableStateOf<FeedEntry?>(null) }
     val liveDetail = (state.entries.asSequence() + feed.spaceFeed.entries.asSequence())
         .firstOrNull { it.key == selectedKey }
-    val detail = liveDetail ?: selected?.copy(results = null) ?: feed.saved.firstOrNull { it.key == selectedKey }
+    val detail = feed.opened?.takeIf { it.key == selectedKey } ?: liveDetail
+        ?: selected?.copy(results = null) ?: feed.saved.firstOrNull { it.key == selectedKey }
+    val scope = rememberCoroutineScope()
+    val searchScroll = rememberLazyListState()
+    val savedScroll = rememberLazyListState()
+    val spaceScroll = rememberSaveable(feed.activeSpace?.id, saver = LazyListState.Saver) { LazyListState() }
     val feedScroll = rememberLazyListState()
     var mineOnly by rememberSaveable { mutableStateOf(false) }
     val forYou = appearance.forYou
@@ -228,6 +266,11 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
             (categoryFilter == null || entry.category == categoryFilter) &&
             (selectedTags.isEmpty() || entry.tags.any { it in selectedTags })
 
+    val feedItems = remember(state.entries, state.pageEnds, forYou, mineOnly, feed.followedSpaceIds, selectedTags, kindFilter, categoryFilter) {
+        (if (forYou) rankForYou(state.entries, state.pageEnds, feed.followedSpaceIds) else state.entries)
+            .filter { matchesFilters(it) && (!mineOnly || it.communityId in feed.followedSpaceIds) }
+    }
+
     fun browseTag(tag: String) {
         if (tag !in selectedTags) toggleTag(tag)
         selectedKey = null
@@ -252,6 +295,9 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     fun select(entry: FeedEntry) {
         selected = entry
         selectedKey = entry.key
+        // Search results and old saved items lack current options, media and results.
+        val current = state.entries.any { it.key == entry.key } || feed.spaceFeed.entries.any { it.key == entry.key }
+        if (!current || state.cached) feed.refreshEntry(entry)
     }
 
     fun navigateBack() {
@@ -264,6 +310,13 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
         }
     }
     val canGoBack = screen != null || selectedKey != null || feed.activeSpace != null || tab == EchoTab.Search
+    // Publish and Network can be bottom tabs of their own, where a back arrow would be misleading.
+    val atRootTab = selectedKey == null && feed.activeSpace == null && tab != EchoTab.Search &&
+        when (screenStack.singleOrNull()) {
+            EchoScreen.Drafts.name -> EchoDestination.Publish in navigationOrder.items
+            EchoScreen.Network.name -> EchoDestination.Network in navigationOrder.items
+            else -> false
+        }
     BackHandler(enabled = canGoBack || tab != EchoTab.Feed, onBack = ::navigateBack)
     LaunchedEffect(screen) { if (screen == EchoScreen.Drafts) feed.loadSpaces() }
     LaunchedEffect(tab) {
@@ -360,7 +413,10 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     feed.closeSpace()
                     screenStack = arrayListOf()
                     when (destination) {
-                        EchoDestination.Feed -> tab = EchoTab.Feed
+                        EchoDestination.Feed -> {
+                            if (current == EchoDestination.Feed) scope.launch { feedScroll.animateScrollToItem(0) }
+                            tab = EchoTab.Feed
+                        }
                         EchoDestination.Orbit -> tab = EchoTab.Orbit
                         EchoDestination.Publish -> screenStack = arrayListOf(EchoScreen.Drafts.name)
                         EchoDestination.Network -> screenStack = arrayListOf(EchoScreen.Network.name)
@@ -379,19 +435,26 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
         if (!localThreadOpen) Column {
             TopAppBar(
                 title = {
-                    val title = screen?.title ?: when (tab) {
-                        EchoTab.Search -> "Search"
-                        EchoTab.Saved -> "Saved"
-                        EchoTab.More -> "More"
+                    val title = when {
+                        screen != null -> screen.title
+                        selectedKey != null -> if (selectedKey.orEmpty().startsWith("poll:")) "Poll" else "Post"
+                        feed.activeSpace != null -> feed.activeSpace?.name
+                        tab == EchoTab.Search -> "Search"
+                        tab == EchoTab.Saved -> "Saved"
+                        tab == EchoTab.More -> "More"
                         else -> null
                     }
-                    if (title != null || canGoBack) Text(title ?: "Echo")
+                    if (title != null) Text(title, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.semantics { heading() })
                     else Text("Echo", fontFamily = echoWordmark, fontSize = 32.sp)
                 },
                 expandedHeight = 56.dp,
                 colors = TopAppBarDefaults.topAppBarColors(containerColor = MaterialTheme.colorScheme.background),
                 navigationIcon = {
-                    if (canGoBack) TextButton(onClick = ::navigateBack) { Text("Back") }
+                    if (canGoBack && !atRootTab) IconButton(onClick = ::navigateBack,
+                        modifier = Modifier.semantics { contentDescription = "Back" }) {
+                        EchoLineIcon("M20 12H4 M10 6l-6 6 6 6", MaterialTheme.colorScheme.onSurface)
+                    }
                 },
                 actions = {
                     if (screen == EchoScreen.Network) {
@@ -436,11 +499,6 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                         EchoHeaderButton(EchoShortcut.Relay) { relaySheet = true }
                     }
 
-                    if (screen == null && selectedKey == null && feed.activeSpace != null) {
-                        TextButton(onClick = { if (feed.activeSpace == null) feed.loadSpaces(refresh = true) else feed.loadSpaceFeed() }, enabled = !feed.spaces.loading && !feed.spaceFeed.loading) {
-                            Text("Refresh")
-                        }
-                    }
                 },
             )
             if (showHeaderShortcuts && (tab == EchoTab.Orbit || tab == EchoTab.Spaces)) {
@@ -476,27 +534,37 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     onOpenWeb = ::openWeb,
                 )
             }
-            selectedKey != null -> LazyColumn(content, contentPadding = padding) {
+            selectedKey != null -> LazyColumn(content, contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp)) {
+                if (feed.opening) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 if (detail == null) {
-                    item { Text(if (state.loading) "Loading…" else "This item is no longer in your feed history.") }
+                    if (!feed.opening) item {
+                        EchoNotice(if (state.loading) "Loading…" else "This item is no longer in your feed history.")
+                    }
                 } else {
                     item {
                         val link = echoUri(detail.kind, detail.id)
-                        FeedCard(detail, expanded = true, onTag = ::browseTag, onOpenWeb = ::openWeb) { openWeb(link) }
-                        Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        val isSaved = feed.saved.any { it.key == detail.key }
+                        FeedCard(detail, spaceName = feed.spacesById[detail.communityId]?.name, expanded = true,
+                            onTag = ::browseTag, onOpenWeb = ::openWeb) { openWeb(link) }
+                        Row(
+                            Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            val ended = detail.expiresAt in 1..System.currentTimeMillis()
+                            EchoButton(onClick = { openWeb(link) }, modifier = Modifier.weight(1f)) {
+                                Text(when {
+                                    detail.kind != "poll" -> "Reply on Echo"
+                                    ended -> "View on Echo"
+                                    else -> "Vote on Echo"
+                                }, maxLines = 1)
+                            }
                             EchoOutlinedButton(
                                 onClick = { feed.toggleSaved(detail) },
                                 enabled = feed.savedLoaded && !feed.saving,
-                            ) {
-                                Text(if (feed.saved.any { it.key == detail.key }) "Remove saved item" else "Save for later")
-                            }
-                            TextButton(onClick = {
-                                val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-                                    .putExtra(Intent.EXTRA_TEXT, link.toString())
-                                context.startActivity(Intent.createChooser(send, "Share from Echo"))
-                            }) { Text("Share") }
+                            ) { Text(if (isSaved) "Saved ✓" else "Save") }
+                            EchoOutlinedButton(onClick = { shareLink(context, link) }) { Text("Share") }
                         }
-                        if (feed.saveError) Text("The device couldn’t store your changes.")
+                        if (feed.saveError) EchoNotice("The device couldn’t store your changes.")
                     }
                 }
             }
@@ -504,47 +572,59 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
             feed.activeSpace != null -> {
                 val space = checkNotNull(feed.activeSpace)
                 val page = feed.spaceFeed
+                PullToRefreshBox(
+                    isRefreshing = page.loading && page.entries.isNotEmpty() && !feed.retrySpaceOlder,
+                    onRefresh = { feed.loadSpaceFeed() },
+                    modifier = content,
+                ) {
                 LazyColumn(
-                    content,
-                    contentPadding = padding,
-                    verticalArrangement = spacing,
+                    Modifier.fillMaxSize(),
+                    spaceScroll,
+                    contentPadding = PaddingValues(horizontal = 10.dp, vertical = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
                 ) {
                     item {
-                        Text(space.name, style = MaterialTheme.typography.headlineSmall)
+                        Column(Modifier.padding(horizontal = 12.dp)) {
                         if (space.description.isNotBlank()) Text(space.description)
+                        Text(
+                            spaceCount(space.memberCount, "member") + " · " + spaceCount(space.postCount, "post"),
+                            Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelMedium,
+                        )
                         if (space.rules.isNotEmpty()) {
-                            Text("Space rules", style = MaterialTheme.typography.titleMedium)
+                            Text("Space rules", Modifier.padding(top = 8.dp), style = MaterialTheme.typography.titleMedium)
                             space.rules.take(10).forEach { rule -> Text("• " + rule) }
                         }
-                        TextButton(onClick = { feed.toggleFollowSpace(space) }) {
-                            Text(if (space.id in feed.followedSpaceIds) "Unfollow space" else "Follow space")
+                        Row(Modifier.padding(top = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            val following = space.id in feed.followedSpaceIds
+                            if (following) EchoOutlinedButton(onClick = { feed.toggleFollowSpace(space) }) { Text("Following ✓") }
+                            else EchoButton(onClick = { feed.toggleFollowSpace(space) }) { Text("Follow") }
+                            EchoOutlinedButton(onClick = { openWeb(echoUri("community", space.id)) }) { Text("Open on Echo") }
                         }
-                        TextButton(onClick = { openWeb(echoUri("community", space.id)) }) {
-                            Text("Visit space on Echo")
                         }
                     }
-                    if (page.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                    if (page.failed) item {
-                        Text("Couldn’t reach this space’s feed.")
-                        TextButton(onClick = { feed.loadSpaceFeed(feed.retrySpaceOlder) }) { Text("Retry") }
+                    if (page.loading && page.entries.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                    if (page.failed && !feed.retrySpaceOlder) item {
+                        EchoNotice("Couldn’t reach this space’s feed.", "Retry") { feed.loadSpaceFeed() }
                     } else if (page.entries.isEmpty() && !page.loading) {
-                        item { Text("No public posts or polls in this space.") }
+                        item { EchoNotice("No public posts or polls in this space.") }
                     }
                     val visible = page.entries.filter(::matchesFilters)
                     if (filterCount > 0 && visible.isEmpty() && page.entries.isNotEmpty()) {
-                        item { Text("No loaded items match these filters.") }
+                        item { EchoNotice("No loaded items match these filters.", "Clear filters", ::clearFilters) }
                     }
-                    items(visible, key = { it.key }) { entry -> FeedCard(entry, onOpenWeb = ::openWeb) { select(entry) } }
-                    if (page.olderThan != null && !page.failed) item {
-                        EchoOutlinedButton(onClick = { feed.loadSpaceFeed(older = true) }, enabled = !page.loading) {
-                            Text("Load older posts and polls")
-                        }
+                    items(visible, key = { it.key }, contentType = { it.kind }) { entry ->
+                        FeedCard(entry, onOpenWeb = ::openWeb) { select(entry) }
                     }
+                    if (page.olderThan != null && page.entries.isNotEmpty()) item(key = "older") {
+                        OlderItems(page, automatic = filterCount == 0) { feed.loadSpaceFeed(older = true) }
+                    }
+                }
                 }
             }
 
             tab == EchoTab.Feed -> PullToRefreshBox(
-                isRefreshing = state.loading && state.entries.isNotEmpty(),
+                isRefreshing = state.loading && state.entries.isNotEmpty() && !feed.retryOlder,
                 onRefresh = { feed.load() },
                 modifier = content,
             ) {
@@ -595,56 +675,91 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                     }
                 }
 
-                if (state.loading) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
-                if (state.cached) item { Text("Showing saved posts and polls from your last visit.") }
-                if (state.failed) item {
-                    Text("Couldn’t reach the feed.")
-                    TextButton(onClick = { feed.load(feed.retryOlder) }) { Text("Retry") }
+                if (state.loading && state.entries.isEmpty()) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
+                if (state.failed && !feed.retryOlder) item {
+                    EchoNotice(
+                        if (state.cached) "You’re offline. Showing posts and polls from your last visit." else "Couldn’t reach the feed.",
+                        "Retry",
+                    ) { feed.load() }
                 } else if (state.entries.isEmpty() && !state.loading) {
-                    item { Text("No public posts or polls on this page.") }
+                    item { EchoNotice("No public posts or polls yet.") }
                 }
-                val loaded = state.entries.filter { matchesFilters(it) && (!mineOnly || it.communityId in feed.followedSpaceIds) }
-                val visible = if (forYou) loaded.sortedWith(
-                    compareByDescending<FeedEntry> { it.communityId in feed.followedSpaceIds }
-                        .thenByDescending { it.views ?: 0L }
-                        .thenByDescending { it.createdAt }
-                ) else loaded
-                if (mineOnly && loaded.isEmpty() && !state.loading) {
-                    item {
-                        Text(if (feed.followedSpaceIds.isEmpty()) "Follow spaces to fill your Mine feed."
-                            else "No loaded posts from followed spaces. Load older items to keep looking.")
-                        TextButton(onClick = { tab = EchoTab.Spaces }) { Text("Browse followed spaces") }
-                    }
+                if (mineOnly && feedItems.isEmpty() && filterCount == 0 && !state.loading) item {
+                    EchoNotice(
+                        if (feed.followedSpaceIds.isEmpty()) "Follow spaces to fill your Mine feed."
+                        else "No loaded posts from followed spaces. Load older items to keep looking.",
+                        "Browse spaces",
+                    ) { tab = EchoTab.Spaces }
                 }
-                if (filterCount > 0 && visible.isEmpty() && state.entries.isNotEmpty()) {
-                    item { Text("No loaded items match these filters.") }
+                if (filterCount > 0 && feedItems.isEmpty() && state.entries.isNotEmpty()) {
+                    item { EchoNotice("No loaded items match these filters.", "Clear filters", ::clearFilters) }
                 }
-                items(visible, key = { it.key }) { entry -> FeedCard(entry, onOpenWeb = ::openWeb) { select(entry) } }
-                if (state.olderThan != null && !state.failed) item {
-                    EchoOutlinedButton(onClick = { feed.load(older = true) }, enabled = !state.loading) {
-                        Text("Load older posts and polls")
-                    }
+                items(feedItems, key = { it.key }, contentType = { it.kind }) { entry ->
+                    FeedCard(entry, spaceName = feed.spacesById[entry.communityId]?.name, onOpenWeb = ::openWeb) { select(entry) }
+                }
+                if (state.olderThan != null && state.entries.isNotEmpty()) item(key = "older") {
+                    // With a narrow filter this could walk the whole history, so wait for a tap there.
+                    OlderItems(state, automatic = filterCount == 0 && !mineOnly) { feed.load(older = true) }
                 }
             }
             }
             tab == EchoTab.Search -> {
-                val matches = if (query.isBlank()) emptyList() else
-                    (state.entries + feed.saved).distinctBy(FeedEntry::key).filter { it.matchesSearch(query) }
-                LazyColumn(content.imePadding(), contentPadding = padding, verticalArrangement = spacing) {
-                    item {
-                        OutlinedTextField(
-                            value = query,
-                            onValueChange = { query = it },
-                            label = { Text("Search feed and saved items") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                        TextButton(onClick = {
-                            openWeb(echoUri("search").buildUpon().appendQueryParameter("q", query.trim()).build())
-                        }) { Text("Search all of Echo on the web") }
-                        if (query.isNotBlank() && matches.isEmpty()) Text("No matches in loaded or saved items.")
+                val search = feed.search
+                val matches = remember(query, state.entries, feed.saved, search.results) {
+                    if (query.isBlank()) emptyList() else {
+                        val local = (state.entries + feed.saved).filter { it.matchesSearch(query) }
+                        // Loaded copies come first when de-duplicating because they are complete.
+                        val known = local.associateBy(FeedEntry::key)
+                        (search.results.map { known[it.key] ?: it } + local).distinctBy(FeedEntry::key)
                     }
-                    items(matches, key = { it.key }) { entry -> FeedCard(entry, onOpenWeb = ::openWeb) { select(entry) } }
+                }
+                val focus = remember { FocusRequester() }
+                val keyboard = LocalSoftwareKeyboardController.current
+                LaunchedEffect(Unit) { if (query.isBlank()) focus.requestFocus() }
+                Column(content.imePadding()) {
+                    OutlinedTextField(
+                        value = query,
+                        onValueChange = {
+                            query = it.take(200)
+                            feed.searchEcho(query)
+                        },
+                        placeholder = { Text("Posts, polls or #tags") },
+                        leadingIcon = { EchoLineIcon(EchoShortcut.Search.path, colors.onSurfaceVariant, 19.dp) },
+                        trailingIcon = {
+                            if (query.isNotEmpty()) IconButton(
+                                onClick = { query = ""; feed.searchEcho(""); focus.requestFocus() },
+                                modifier = Modifier.semantics { contentDescription = "Clear search" },
+                            ) { EchoLineIcon("M6 6l12 12 M18 6 6 18", colors.onSurfaceVariant, 18.dp) }
+                        },
+                        singleLine = true,
+                        shape = RoundedCornerShape(10.dp),
+                        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search),
+                        keyboardActions = KeyboardActions(onSearch = {
+                            keyboard?.hide()
+                            feed.searchEcho(query, immediately = true)
+                        }),
+                        modifier = Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp).focusRequester(focus),
+                    )
+                    Box(Modifier.fillMaxWidth().height(4.dp)) {
+                        if (search.loading) LinearProgressIndicator(Modifier.fillMaxWidth())
+                    }
+                    LazyColumn(Modifier.fillMaxSize(), searchScroll,
+                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        if (query.isBlank()) item { EchoNotice("Search every public post and poll on Echo.") }
+                        else if (search.failed) item {
+                            EchoNotice(if (matches.isEmpty()) "Couldn’t reach search." else "Couldn’t reach search. Showing loaded and saved items.",
+                                "Retry") { feed.searchEcho(query, immediately = true) }
+                        } else if (matches.isEmpty() && !search.loading) item {
+                            EchoNotice(if (query.trim().length < 2) "Type at least two characters." else "No matches.")
+                        }
+                        items(matches, key = { it.key }, contentType = { it.kind }) { entry ->
+                            FeedCard(entry, spaceName = feed.spacesById[entry.communityId]?.name, onOpenWeb = ::openWeb) {
+                                keyboard?.hide()
+                                select(entry)
+                            }
+                        }
+                    }
                 }
             }
             tab == EchoTab.Spaces -> directoryState.SaveableStateProvider("spaces-directory") {
@@ -674,7 +789,7 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
             )
 
             tab == EchoTab.Saved -> LazyColumn(
-                content.imePadding(), contentPadding = padding, verticalArrangement = spacing,
+                content.imePadding(), savedScroll, contentPadding = padding, verticalArrangement = spacing,
             ) {
                 if (!feed.savedLoaded) item { LinearProgressIndicator(Modifier.fillMaxWidth()) }
                 if (feed.savedLoaded && feed.saved.isEmpty()) {
@@ -702,7 +817,9 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
                 if (feed.saved.isNotEmpty() && visible.isEmpty()) item {
                     Text("No saved items match.")
                 }
-                items(visible, key = { it.key }) { entry -> FeedCard(entry, onOpenWeb = ::openWeb) { select(entry) } }
+                items(visible, key = { it.key }, contentType = { it.kind }) { entry ->
+                    FeedCard(entry, spaceName = feed.spacesById[entry.communityId]?.name, onOpenWeb = ::openWeb) { select(entry) }
+                }
             }
 
             else -> LazyColumn(content, contentPadding = padding, verticalArrangement = spacing) {
@@ -747,10 +864,31 @@ private fun FeedEntry.matchesSearch(query: String): Boolean =
     }
 
 
+private fun shareLink(context: Context, link: Uri) {
+    val send = Intent(Intent.ACTION_SEND).setType("text/plain").putExtra(Intent.EXTRA_TEXT, link.toString())
+    context.startActivity(Intent.createChooser(send, "Share from Echo"))
+}
+
+/** Last row of a feed. Loads the next page once it scrolls into view, or on tap. */
+@Composable
+private fun OlderItems(page: FeedState, automatic: Boolean, load: () -> Unit) {
+    if (automatic) LaunchedEffect(page.olderThan, page.loading, page.failed) {
+        if (!page.loading && !page.failed) load()
+    }
+    when {
+        page.failed -> EchoNotice("Couldn’t load older items.", "Retry", load)
+        automatic || page.loading -> Box(Modifier.fillMaxWidth().padding(16.dp), contentAlignment = Alignment.Center) {
+            CircularProgressIndicator(Modifier.size(24.dp), strokeWidth = 2.dp)
+        }
+        else -> EchoOutlinedButton(onClick = load, modifier = Modifier.fillMaxWidth()) { Text("Load older posts and polls") }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun FeedCard(
     entry: FeedEntry,
+    spaceName: String? = null,
     expanded: Boolean = false,
     onTag: ((String) -> Unit)? = null,
     onOpenWeb: (Uri) -> Unit,
@@ -761,66 +899,59 @@ private fun FeedCard(
     val context = LocalContext.current
     val link = echoUri(entry.kind, entry.id)
     val openReactions = { onOpenWeb(link) }
-    val share = {
-        val send = Intent(Intent.ACTION_SEND).setType("text/plain")
-            .putExtra(Intent.EXTRA_TEXT, link.toString())
-        context.startActivity(Intent.createChooser(send, "Share from Echo"))
-    }
     Column(Modifier.fillMaxWidth()) {
-        Column(Modifier.padding(horizontal = 12.dp, vertical = 12.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-            if (isPoll) {
-                Row(
-                    Modifier.background(colors.surfaceVariant, RoundedCornerShape(5.dp))
-                        .border(1.dp, colors.outline, RoundedCornerShape(5.dp))
-                        .padding(horizontal = 8.dp, vertical = 4.dp),
-                    horizontalArrangement = Arrangement.spacedBy(5.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    EchoLineIcon("M3 20h18 M6 17v-5 M10 17V7 M14 17V4 M18 17V9", colors.onSurfaceVariant, 14.dp)
-                    Text("Poll", color = colors.onSurface, style = MaterialTheme.typography.labelMedium,
-                        fontFamily = FontFamily.Monospace)
-                }
-            }
+        Column(
+            Modifier.fillMaxWidth()
+                .then(if (expanded) Modifier else Modifier.clip(RoundedCornerShape(10.dp))
+                    .clickable(onClickLabel = if (isPoll) "View poll" else "Read post", onClick = open))
+                .padding(start = 12.dp, top = 10.dp, end = 12.dp, bottom = 2.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
             Row(
                 Modifier.fillMaxWidth(),
                 verticalAlignment = Alignment.CenterVertically,
                 horizontalArrangement = Arrangement.spacedBy(9.dp),
             ) {
                 val initial = entry.author.firstOrNull(Char::isLetterOrDigit)?.uppercaseChar()?.toString() ?: "?"
-                Box(Modifier.size(30.dp).background(colors.primary, CircleShape), contentAlignment = Alignment.Center) {
+                Box(Modifier.size(32.dp).background(colors.primary, CircleShape).clearAndSetSemantics {},
+                    contentAlignment = Alignment.Center) {
                     Text(initial, color = colors.onPrimary, style = MaterialTheme.typography.labelLarge)
                 }
                 Column(Modifier.weight(1f)) {
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text(entry.author.ifBlank { "Anonymous" }, color = colors.onSurface,
-                            style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
-                            modifier = Modifier.weight(1f, fill = false), maxLines = 1, overflow = TextOverflow.Ellipsis)
-                        if (entry.createdAt > 0) {
-                            Text(
-                                android.text.format.DateUtils.getRelativeTimeSpanString(
-                                    entry.createdAt, System.currentTimeMillis(),
-                                    android.text.format.DateUtils.MINUTE_IN_MILLIS,
-                                ).toString(),
-                                color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
-                                maxLines = 1,
-                            )
-                        }
-                    }
-                    Text("interpoll.endless.social",
-                        modifier = Modifier.background(colors.surfaceVariant, RoundedCornerShape(5.dp))
-                            .border(1.dp, colors.outlineVariant, RoundedCornerShape(5.dp))
-                            .padding(horizontal = 5.dp, vertical = 1.dp),
-                        color = colors.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelSmall, fontFamily = FontFamily.Monospace)
+                    Text(entry.author.ifBlank { "Anonymous" }, color = colors.onSurface,
+                        style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    val age = if (entry.createdAt <= 0) null else android.text.format.DateUtils.getRelativeTimeSpanString(
+                        entry.createdAt, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
+                    ).toString()
+                    val subtitle = listOfNotNull(spaceName, age).joinToString(" · ")
+                    if (subtitle.isNotEmpty()) Text(subtitle, color = colors.onSurfaceVariant,
+                        style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+                if (isPoll) Row(
+                    Modifier.background(colors.surfaceVariant, EchoControlShape)
+                        .border(1.dp, colors.outline, EchoControlShape)
+                        .padding(horizontal = 7.dp, vertical = 3.dp),
+                    horizontalArrangement = Arrangement.spacedBy(5.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    EchoLineIcon("M3 20h18 M6 17v-5 M10 17V7 M14 17V4 M18 17V9", colors.onSurfaceVariant, 13.dp)
+                    Text("Poll", color = colors.onSurface, style = MaterialTheme.typography.labelSmall,
+                        fontFamily = FontFamily.Monospace)
                 }
             }
 
             if (entry.title.isNotBlank()) {
-                Text(entry.title, modifier = if (expanded) Modifier else Modifier.clickable(onClick = open),
-                    style = if (expanded) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium, maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
+                Text(entry.title, color = colors.onSurface,
+                    style = if (expanded) MaterialTheme.typography.titleLarge else MaterialTheme.typography.titleMedium,
+                    maxLines = if (expanded) Int.MAX_VALUE else 3, overflow = TextOverflow.Ellipsis)
             }
             if (entry.body.isNotBlank()) {
-                Text(entry.body, style = MaterialTheme.typography.bodyMedium, maxLines = if (expanded) Int.MAX_VALUE else 4, overflow = TextOverflow.Ellipsis)
+                if (expanded) SelectionContainer {
+                    Text(linkedText(entry.body, colors.primary, onOpenWeb), color = colors.onSurface,
+                        style = MaterialTheme.typography.bodyLarge)
+                } else Text(entry.body, color = colors.onSurface.copy(alpha = .86f), style = MaterialTheme.typography.bodyMedium,
+                    maxLines = 4, overflow = TextOverflow.Ellipsis)
             }
 
             val tallies = entry.results
@@ -831,147 +962,69 @@ private fun FeedCard(
                 (if (expanded) entry.options else entry.options.take(3))
                     .mapIndexed { index, option -> option to tallies?.getOrNull(index) }
             }
-            options.forEach { (option, tally) ->
-                val shape = RoundedCornerShape(12.dp)
-                Column(
-                    Modifier.fillMaxWidth()
-                        .background(if (expanded) Color.Transparent else colors.surface, shape)
-                        .then(if (expanded) Modifier else Modifier.border(1.dp, colors.outlineVariant, shape))
-                        .clickable(role = Role.Button, onClickLabel = if (expanded) "Open voting on Echo" else "View poll", onClick = open)
-                        .padding(horizontal = if (expanded) 0.dp else 12.dp, vertical = 9.dp),
-                ) {
-                    val fraction = if (tally != null && total != null && total > 0) {
-                        (tally.votes.toDouble() / total).toFloat().coerceIn(0f, 1f)
-                    } else 0f
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        if (!expanded || tally == null) {
-                            Box(Modifier.size(16.dp).border(1.dp, colors.primary.copy(alpha = .62f),
-                                if (entry.multipleChoices) RoundedCornerShape(4.dp) else CircleShape))
-                        }
-                        Text(option, modifier = Modifier.weight(1f), style = MaterialTheme.typography.bodyMedium,
-                            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
-                        tally?.let {
-                            Text(if (expanded) "${(fraction * 100).roundToInt()}%" else it.votes.toString(),
-                                color = if (expanded) colors.primary else colors.onSurfaceVariant,
-                                style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace)
-                        }
-                    }
-                    if (tally != null) {
-                        val animated by animateFloatAsState(fraction, tween(durationMillis = 500), label = "Poll result")
-                        val track = RoundedCornerShape(if (expanded) 8.dp else 4.dp)
-                        Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(if (expanded) 8.dp else 5.dp)
-                            .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }
-                            .background(colors.surfaceVariant, track)) {
-                            Box(Modifier.fillMaxWidth(animated).fillMaxHeight().background(colors.primary, track))
-                        }
-                        if (expanded) {
-                            Text(if (entry.multipleChoices) {
-                                if (tally.votes == 1L) "1 selection" else "${tally.votes} selections"
-                            } else if (tally.votes == 1L) "1 vote" else "${tally.votes} votes",
-                                Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
+            if (options.isNotEmpty()) Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                options.forEach { (option, tally) -> PollOption(option, tally, total, entry.multipleChoices, expanded) }
             }
-            if (isPoll && tallies == null && entry.resultsStatus != null) {
+            if (isPoll && tallies == null && entry.resultsStatus != null && expanded) {
                 Text(entry.resultsStatus, color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelMedium)
             }
             if (isPoll && !expanded && entry.options.size > 3) {
                 val more = entry.options.size - 3
                 Text(
                     if (more == 1) "+1 more option" else "+$more more options",
-                    Modifier.clickable(onClick = open),
                     color = colors.primary, style = MaterialTheme.typography.labelMedium,
                 )
             }
             if (expanded) PostMedia(entry, openWeb = open)
             else PostMediaPreview(entry, onOpen = open)
-            if (entry.category != null) {
-                Text(entry.category.replace('-', ' '), style = MaterialTheme.typography.labelMedium)
-            }
             val tags = if (expanded) entry.tags else entry.tags.take(3)
-            if (tags.isNotEmpty()) {
-                if (onTag != null) {
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        tags.forEach { tag ->
-                            AssistChip(onClick = { onTag(tag) }, label = { Text("#$tag") })
-                        }
-                    }
-                } else {
-                    Text(tags.joinToString(" ") { "#$it" }, color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
+            if (onTag != null) {
+                if (tags.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    tags.forEach { tag -> AssistChip(onClick = { onTag(tag) }, label = { Text("#$tag") }) }
                 }
+            } else {
+                val labels = listOfNotNull(entry.category?.replace('-', ' ')) + tags.map { "#$it" }
+                if (labels.isNotEmpty()) Text(labels.joinToString("  "), color = colors.onSurfaceVariant,
+                    style = MaterialTheme.typography.labelMedium, maxLines = 1, overflow = TextOverflow.Ellipsis)
             }
-            HorizontalDivider(color = colors.outlineVariant)
-            Row(
-                Modifier.horizontalScroll(rememberScrollState()),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                FeedCardAction("M12 20.5 4 13C-1 8.5 5.5 2.5 10 6L12 8 14 6C18.5 2.5 25 8.5 20 13Z",
-                    entry.upvotes?.toString() ?: "—", "Like on Echo", colors.primary, openReactions)
-                FeedCardAction("M17 4h4v11h-4z M15 4H6L2 12v3h7l-1 5 2 2 5-7z",
-                    entry.downvotes?.toString() ?: "—", "Dislike on Echo", colors.onSurfaceVariant, openReactions)
-                if (isPoll) {
-                    if (total != null) {
-                        FeedCardAction("M12 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M5 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2",
-                            if (entry.multipleChoices) {
-                                if (total == 1L) "1 selection" else "$total selections"
-                            } else if (total == 1L) "1 vote" else "$total votes",
-                            "Open poll results", colors.onSurfaceVariant, open)
-                    }
-                    if (entry.expiresAt > 0) {
-                        val remaining = entry.expiresAt - System.currentTimeMillis()
-                        val minutes = remaining / 60_000
-                        val time = when {
-                            remaining <= 0 -> "Ended"
-                            minutes >= 1_440 -> "${minutes / 1_440}d left"
-                            minutes >= 60 -> "${minutes / 60}h ${minutes % 60}m left"
-                            minutes >= 1 -> "${minutes}m left"
-                            else -> "<1m left"
-                        }
-                        FeedCardAction("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M12 6v6l4 2", time,
-                            "Poll deadline", if (remaining in 1 until 6 * 3_600_000L) Color(0xFFFFC42C) else colors.onSurfaceVariant)
-                    }
-                } else {
-                    FeedCardAction("M21 5H3v16l4-4h14z", entry.replyCount?.toString() ?: "—",
-                        "Replies", colors.onSurfaceVariant, open)
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(7.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val count = entry.views
-                Text(
-                    when (count) {
-                        null -> "\u2014 views"
-                        1L -> "1 view"
-                        else -> "${java.text.NumberFormat.getIntegerInstance().format(count)} views"
-                    },
-                    Modifier.weight(1f), color = colors.onSurfaceVariant,
-                    style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace,
-                    maxLines = 1, overflow = TextOverflow.Ellipsis,
-                )
-                val openLabel = when {
-                    expanded && isPoll -> "Open voting on Echo"
-                    expanded -> "Open replies on Echo"
-                    isPoll -> "View poll"
-                    else -> "Read post"
-                }
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
                 Row(
-                    Modifier.weight(2.4f, fill = false).horizontalScroll(rememberScrollState()),
+                    Modifier.weight(1f).horizontalScroll(rememberScrollState()),
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                     verticalAlignment = Alignment.CenterVertically,
                 ) {
-                    FeedCardAction(null, openLabel, openLabel, colors.onSurfaceVariant, open)
-                    FeedCardAction("M21 12l-7-7v4C7 10 4 15 3 21c2.5-3.5 6-5 11-5v4z",
-                        "Share", "Share", colors.onSurfaceVariant, share)
+                    entry.upvotes?.let { count ->
+                        FeedCardAction("M12 20.5 4 13C-1 8.5 5.5 2.5 10 6L12 8 14 6C18.5 2.5 25 8.5 20 13Z",
+                            count.toString(), "$count likes. Like on Echo", colors.primary, openReactions)
+                    }
+                    entry.downvotes?.let { count ->
+                        FeedCardAction("M17 4h4v11h-4z M15 4H6L2 12v3h7l-1 5 2 2 5-7z",
+                            count.toString(), "$count dislikes. Dislike on Echo", colors.onSurfaceVariant, openReactions)
+                    }
+                    entry.replyCount?.let { count ->
+                        FeedCardAction("M21 5H3v16l4-4h14z", count.toString(), "$count replies", colors.onSurfaceVariant,
+                            if (expanded) openReactions else open)
+                    }
+                    if (total != null) {
+                        val votes = plural(total, if (entry.multipleChoices) "selection" else "vote")
+                        FeedCardAction("M12 11a3 3 0 1 0 0-6 3 3 0 0 0 0 6z M5 20v-2a4 4 0 0 1 4-4h6a4 4 0 0 1 4 4v2",
+                            votes, votes, colors.onSurfaceVariant)
+                    }
+                    if (isPoll && entry.expiresAt > 0) {
+                        val remaining = entry.expiresAt - System.currentTimeMillis()
+                        val time = remainingLabel(remaining)
+                        val soon = if (colors.background.luminance() < .2f) Color(0xFFFFC42C) else Color(0xFF8A5A00)
+                        FeedCardAction("M12 2a10 10 0 1 0 0 20 10 10 0 0 0 0-20z M12 6v6l4 2", time,
+                            "Poll deadline: $time", if (remaining in 1 until 6 * 3_600_000L) soon else colors.onSurfaceVariant)
+                    }
+                    entry.views?.let { count ->
+                        Text(plural(count, "view"), Modifier.padding(start = 4.dp), color = colors.onSurfaceVariant,
+                            style = MaterialTheme.typography.labelSmall, maxLines = 1)
+                    }
+                }
+                if (!expanded) IconButton(onClick = { shareLink(context, link) },
+                    modifier = Modifier.semantics { contentDescription = "Share" }) {
+                    EchoLineIcon("M21 12l-7-7v4C7 10 4 15 3 21c2.5-3.5 6-5 11-5v4z", colors.onSurfaceVariant, 18.dp)
                 }
             }
         }
@@ -980,22 +1033,78 @@ private fun FeedCard(
 }
 
 @Composable
-private fun FeedCardAction(path: String?, text: String, label: String, tint: Color, click: (() -> Unit)? = null) {
+private fun PollOption(option: String, tally: PollTally?, total: Long?, multiple: Boolean, expanded: Boolean) {
+    val colors = MaterialTheme.colorScheme
+    val shape = RoundedCornerShape(10.dp)
+    val fraction = if (tally != null && total != null && total > 0) {
+        (tally.votes.toDouble() / total).toFloat().coerceIn(0f, 1f)
+    } else 0f
+    Column(
+        Modifier.fillMaxWidth().border(1.dp, colors.outlineVariant, shape).padding(horizontal = 12.dp, vertical = 9.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (tally == null) {
+                Box(Modifier.size(16.dp).border(1.dp, colors.primary.copy(alpha = .62f),
+                    if (multiple) RoundedCornerShape(4.dp) else CircleShape))
+            }
+            Text(option, modifier = Modifier.weight(1f), color = colors.onSurface, style = MaterialTheme.typography.bodyMedium,
+                maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis)
+            if (tally != null) Text("${(fraction * 100).roundToInt()}%", color = colors.primary,
+                style = MaterialTheme.typography.labelMedium, fontFamily = FontFamily.Monospace)
+        }
+        if (tally != null) {
+            val track = RoundedCornerShape(4.dp)
+            Box(Modifier.fillMaxWidth().padding(top = 6.dp).height(5.dp)
+                .semantics { progressBarRangeInfo = ProgressBarRangeInfo(fraction, 0f..1f) }
+                .background(colors.surfaceVariant, track)) {
+                Box(Modifier.fillMaxWidth(fraction).fillMaxHeight().background(colors.primary, track))
+            }
+            if (expanded) Text(plural(tally.votes, if (multiple) "selection" else "vote"),
+                Modifier.padding(top = 4.dp), color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+private val webLink = Regex("https?://[^\\s<>\"]+", RegexOption.IGNORE_CASE)
+
+private fun linkedText(text: String, color: Color, open: (Uri) -> Unit): AnnotatedString = buildAnnotatedString {
+    var end = 0
+    webLink.findAll(text).forEach { match ->
+        // Sentence punctuation right after a link is not part of it.
+        val url = match.value.trimEnd('.', ',', ';', ':', '!', '?', ')', ']', '\'')
+        append(text.substring(end, match.range.first))
+        withLink(LinkAnnotation.Clickable(url, TextLinkStyles(SpanStyle(color = color))) { open(Uri.parse(url)) }) { append(url) }
+        end = match.range.first + url.length
+    }
+    append(text.substring(end))
+}
+
+@Composable
+private fun FeedCardAction(path: String, text: String, label: String, tint: Color, click: (() -> Unit)? = null) {
     val colors = MaterialTheme.colorScheme
     Box(
         Modifier.heightIn(min = 44.dp)
             .then(if (click == null) Modifier else Modifier.clickable(role = Role.Button, onClick = click))
-            .semantics(mergeDescendants = true) { contentDescription = label },
+            .clearAndSetSemantics {
+                contentDescription = label
+                if (click != null) {
+                    role = Role.Button
+                    onClick { click(); true }
+                }
+            },
         contentAlignment = Alignment.Center,
     ) {
         Row(
             Modifier.background(colors.surfaceVariant.copy(alpha = .55f), EchoControlShape)
-                .border(1.dp, colors.outline, EchoControlShape)
                 .heightIn(min = 30.dp).padding(horizontal = 8.dp, vertical = 3.dp),
             horizontalArrangement = Arrangement.spacedBy(5.dp, Alignment.CenterHorizontally),
             verticalAlignment = Alignment.CenterVertically,
         ) {
-            if (path != null) EchoLineIcon(path, tint, 14.dp)
+            EchoLineIcon(path, tint, 14.dp)
             Text(text, color = tint, style = MaterialTheme.typography.labelMedium, maxLines = 1)
         }
     }

@@ -2,7 +2,6 @@ package social.endless.echo.mobile
 
 import android.content.Context
 import android.content.SharedPreferences
-import android.os.SystemClock
 import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.PaddingValues
@@ -36,13 +35,6 @@ import androidx.compose.ui.semantics.Role
 import androidx.compose.ui.semantics.liveRegion
 import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
-import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import kotlinx.coroutines.Dispatchers
-import kotlinx.coroutines.withContext
-import org.json.JSONException
-import org.json.JSONObject
 
 internal enum class AppearanceMode(val label: String) {
     System("Use device setting"),
@@ -103,57 +95,6 @@ internal fun rememberMobileAppearance(): MobileAppearance {
     }
 }
 
-private sealed interface RelayHealth {
-    data object Checking : RelayHealth
-    data object Unreachable : RelayHealth
-    data class Response(val latencyMillis: Long, val healthy: Boolean, val databaseAvailable: Boolean?) : RelayHealth
-}
-
-private const val relayHealthUrl = "https://interpoll.endless.social/api/health"
-
-private fun probeRelay(): RelayHealth {
-    val started = SystemClock.elapsedRealtime()
-    val connection = URL(relayHealthUrl).openConnection() as HttpURLConnection
-    return try {
-        connection.connectTimeout = 5_000
-        connection.readTimeout = 5_000
-        connection.instanceFollowRedirects = false
-        connection.useCaches = false
-        connection.setRequestProperty("Accept", "application/json")
-        if (connection.responseCode != HttpURLConnection.HTTP_OK) {
-            RelayHealth.Response(SystemClock.elapsedRealtime() - started, healthy = false, databaseAvailable = null)
-        } else {
-            val response = connection.inputStream.bufferedReader(Charsets.UTF_8).use {
-                val buffer = CharArray(4097)
-                var length = 0
-                while (length < buffer.size) {
-                    val count = it.read(buffer, length, buffer.size - length)
-                    if (count < 0) break
-                    length += count
-                }
-                if (length == buffer.size) throw JSONException("Relay health response exceeds its limit")
-                JSONObject(String(buffer, 0, length))
-            }
-            val databaseAvailable = when (response.optString("mysql")) {
-                "connected" -> true
-                "unavailable" -> false
-                else -> null
-            }
-            RelayHealth.Response(
-                latencyMillis = SystemClock.elapsedRealtime() - started,
-                healthy = response.optBoolean("ok") && response.optString("status") == "ok",
-                databaseAvailable = databaseAvailable,
-            )
-        }
-    } catch (_: IOException) {
-        RelayHealth.Unreachable
-    } catch (_: JSONException) {
-        RelayHealth.Response(SystemClock.elapsedRealtime() - started, healthy = false, databaseAvailable = null)
-    } finally {
-        connection.disconnect()
-    }
-}
-
 @Composable
 internal fun MobileSettings(
     appearance: MobileAppearance,
@@ -161,10 +102,13 @@ internal fun MobileSettings(
     onEditTabs: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
-    var health by remember { mutableStateOf<RelayHealth>(RelayHealth.Checking) }
+    var health by remember { mutableStateOf<NetworkHealth?>(null) }
+    var checking by remember { mutableStateOf(true) }
     var check by remember { mutableIntStateOf(0) }
     LaunchedEffect(check) {
-        health = withContext(Dispatchers.IO) { probeRelay() }
+        checking = true
+        health = probeNativeRelay()
+        checking = false
     }
 
     LazyColumn(modifier, contentPadding = PaddingValues(18.dp), verticalArrangement = Arrangement.spacedBy(16.dp)) {
@@ -225,17 +169,17 @@ internal fun MobileSettings(
                     Text("interpoll.endless.social", style = MaterialTheme.typography.titleMedium)
                     val result = health
                     Column(Modifier.semantics { liveRegion = LiveRegionMode.Polite }) {
-                        when (result) {
-                            RelayHealth.Checking -> {
+                        when {
+                            checking -> {
                                 Text("Checking the relay API…")
                                 LinearProgressIndicator(Modifier.fillMaxWidth().padding(top = 8.dp))
                             }
-                            RelayHealth.Unreachable -> Text("Couldn’t reach the relay API.")
-                            is RelayHealth.Response -> {
+                            result == null -> Text("Couldn’t reach the relay API.")
+                            else -> {
                                 Text(
                                     when {
                                         !result.healthy -> "The relay API returned an unexpected response."
-                                        result.databaseAvailable == false -> "The relay API is reachable. Its database is unavailable."
+                                        result.database == "unavailable" -> "The relay API is reachable. Its database is unavailable."
                                         else -> "The relay API is reachable."
                                     },
                                 )
@@ -244,11 +188,8 @@ internal fun MobileSettings(
                         }
                     }
                     EchoOutlinedButton(
-                        onClick = {
-                            health = RelayHealth.Checking
-                            check++
-                        },
-                        enabled = health != RelayHealth.Checking,
+                        onClick = { check++ },
+                        enabled = !checking,
                     ) { Text("Check again") }
                 }
             }

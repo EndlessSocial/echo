@@ -1,8 +1,8 @@
 package social.endless.echo.mobile
 
 import android.app.Application
-import android.net.Uri
 import android.util.AtomicFile
+import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.setValue
@@ -11,15 +11,13 @@ import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.Job
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.withContext
 import org.json.JSONArray
 import org.json.JSONObject
 import java.io.File
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
-import java.util.Locale
 
 internal data class FeedEntry(
     val key: String,
@@ -47,6 +45,8 @@ internal data class FeedEntry(
     val videoSize: Long = 0,
     val results: List<PollTally>? = null,
     val resultsStatus: String? = null,
+    /** From the search index: options, media and results are missing. */
+    val partial: Boolean = false,
 )
 
 internal data class PollTally(val label: String, val votes: Long)
@@ -57,6 +57,15 @@ internal data class FeedState(
     val failed: Boolean = false,
     val cached: Boolean = false,
     val olderThan: Long? = null,
+    /** Index just past each loaded page's last entry. */
+    val pageEnds: List<Int> = emptyList(),
+)
+
+internal data class SearchState(
+    val query: String = "",
+    val results: List<FeedEntry> = emptyList(),
+    val loading: Boolean = false,
+    val failed: Boolean = false,
 )
 
 internal data class Space(
@@ -110,8 +119,10 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
             }
             saved = savedEntries
             savedLoaded = true
-            state = FeedState(entries = cached, cached = cached.isNotEmpty())
+            state = FeedState(entries = cached, cached = cached.isNotEmpty(), pageEnds = listOf(cached.size))
             load()
+            // Cards name the space an item was posted in.
+            loadSpaces()
         }
     }
 
@@ -132,7 +143,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
                     } catch (_: IOException) {
                         // The live feed remains usable when local storage is unavailable.
                     }
-                    page.copy(entries = entries)
+                    page.copy(entries = entries, pageEnds = if (older) previous.pageEnds + entries.size else listOf(entries.size))
                 }
             } catch (cancelled: CancellationException) {
                 throw cancelled
@@ -202,7 +213,7 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
             }
             try {
                 val items = withContext(Dispatchers.IO) {
-                    val rows = readRelay("/api/communities?dataVersion=v4").getJSONArray("communities")
+                    val rows = relayJson("/api/communities?dataVersion=v4").getJSONArray("communities")
                     val publicSpaces = parseSpaces(rows)
                     try {
                         val stream = spacesCache.startWrite()
@@ -257,6 +268,57 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         .put("isPrivate", false).put("category", space.category)
         .put("memberCount", space.memberCount).put("postCount", space.postCount)
         .put("createdAt", space.createdAt).put("rules", JSONArray(space.rules))
+
+    val spacesById: Map<String, Space> by derivedStateOf { spaces.items.associateBy(Space::id) }
+
+    var search by mutableStateOf(SearchState())
+        private set
+    private var searchRequest: Job? = null
+
+    fun searchEcho(text: String, immediately: Boolean = false) {
+        val query = text.trim().trimStart('#').trim().take(200)
+        if (query == search.query && !(immediately && search.failed)) return
+        searchRequest?.cancel()
+        // The relay refuses queries shorter than two characters.
+        if (query.length < 2) {
+            search = SearchState(query)
+            return
+        }
+        search = SearchState(query, results = search.results, loading = true)
+        searchRequest = viewModelScope.launch {
+            if (!immediately) delay(350)
+            search = try {
+                SearchState(query, withContext(Dispatchers.IO) { searchRelay(query) })
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                SearchState(query, failed = true)
+            }
+        }
+    }
+
+    /** Latest copy of the open item, used when it came from search or an old reading list. */
+    var opened by mutableStateOf<FeedEntry?>(null)
+        private set
+    var opening by mutableStateOf(false)
+        private set
+    private var openRequest: Job? = null
+
+    fun refreshEntry(entry: FeedEntry) {
+        openRequest?.cancel()
+        opened = null
+        opening = true
+        openRequest = viewModelScope.launch {
+            try {
+                opened = withContext(Dispatchers.IO) { fetchEntry(entry) }
+            } catch (cancelled: CancellationException) {
+                throw cancelled
+            } catch (_: Exception) {
+                // The copy already on screen stays.
+            }
+            opening = false
+        }
+    }
 
     fun toggleSaved(entry: FeedEntry) {
         if (!savedLoaded || saving) return
@@ -355,123 +417,3 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 }
-
-private fun readRelay(path: String): JSONObject {
-    val connection = URL("https://interpoll.endless.social$path").openConnection() as HttpURLConnection
-    return try {
-        connection.connectTimeout = 8_000
-        connection.readTimeout = 8_000
-        connection.setRequestProperty("Accept", "application/json")
-        check(connection.responseCode == HttpURLConnection.HTTP_OK)
-        JSONObject(connection.inputStream.bufferedReader(Charsets.UTF_8).use { it.readText() })
-    } finally {
-        connection.disconnect()
-    }
-}
-
-private fun fetchFeed(before: Long?, communityId: String? = null): FeedState {
-    val cursor = before?.let { "&before=$it" }.orEmpty()
-    val scope = communityId?.let { "&communityIds=${Uri.encode(it)}" }.orEmpty()
-    val response = readRelay("/api/feed?limit=25&dataVersion=v4$cursor$scope")
-    val rows = response.getJSONArray("items")
-    val entries = buildList {
-        for (index in 0 until rows.length()) {
-            val row = rows.optJSONObject(index) ?: continue
-            val kind = row.optString("type")
-            if (kind != "poll" && kind != "post") continue
-            val data = row.optJSONObject("data") ?: continue
-            if (data.optBoolean("isPrivate") || data.optBoolean("isEncrypted")) continue
-            if (!data.isNull("nsfw") && data.optString("nsfw") !in listOf("none", "false", "0")) continue
-            val id = data.optString("id")
-            val isPoll = kind == "poll"
-            val title = data.optString(if (isPoll) "question" else "title")
-            val body = data.optString(if (isPoll) "description" else "content")
-            if (id.isBlank() || (title.isBlank() && body.isBlank())) continue
-            val options = data.optJSONArray("options")
-            val trustTier = data.optJSONObject("voteTrustPolicy")?.optString("requiredTier")
-            val resultAllowed = isPoll && trustTier in listOf("open", "anonymous") && data.opt("locked") == false &&
-                (data.opt("showResultsBeforeVoting") == true || data.opt("isExpired") == true)
-            val tallies = if (resultAllowed && options != null) buildList {
-                for (index in 0 until options.length()) {
-                    val option = options.optJSONObject(index) ?: continue
-                    val label = option.optString("text")
-                    val votes = option.optLong("votes", -1)
-                    if (label.isNotBlank() && votes >= 0) add(PollTally(label, votes))
-                }
-            }.takeIf { it.size == options.length() && it.isNotEmpty() } else null
-            add(
-                FeedEntry(
-                    key = "$kind:$id",
-                    id = id,
-                    kind = kind,
-                    title = title,
-                    body = body,
-                    author = if (data.opt("authorShowRealName") == true) data.optString("authorName") else "",
-                    authorIsPublic = data.opt("authorShowRealName") == true,
-                    tags = readTags(data.opt("tags")),
-                    imageCids = if (isPoll) emptyList() else readImageCids(data),
-                    videoCid = if (isPoll) null else mediaCid(data.opt("videoCID")),
-                    replyCount = data.optLong("commentCount", -1).takeIf { !isPoll && it >= 0 },
-                    upvotes = data.optLong("upvotes", -1).takeIf { it >= 0 },
-                    downvotes = data.optLong("downvotes", -1).takeIf { it >= 0 },
-                    expiresAt = data.optLong("expiresAt"),
-                    multipleChoices = data.optBoolean("allowMultipleChoices"),
-                    communityId = (data.opt("communityId") as? String)?.takeIf(String::isNotBlank),
-                    createdAt = row.optLong("createdAt"),
-                    views = data.optLong("viewCount", -1).takeIf { it >= 0 },
-                    videoPosterCid = if (isPoll) null else mediaCid(data.opt("videoThumbnailCID")),
-                    videoDuration = data.optLong("videoDuration").coerceAtLeast(0),
-                    videoSize = data.optLong("videoSize").coerceAtLeast(0),
-                    category = (data.opt("category") as? String)?.let(::normalizeTag)?.takeIf(String::isNotEmpty),
-                    results = tallies,
-                    resultsStatus = when {
-                        !isPoll -> null
-                        data.opt("locked") == true -> "Results are locked."
-                        tallies != null -> null
-                        !resultAllowed -> "See when results are available on Echo."
-                        else -> "Results are currently unavailable."
-                    },
-                    options = if (options == null) emptyList() else buildList {
-                        for (option in 0 until options.length()) {
-                            val label = options.optJSONObject(option)?.optString("text").orEmpty()
-                            if (label.isNotBlank()) add(label)
-                        }
-                    },
-                )
-            )
-        }
-    }
-    // Filtered entries still count toward the relay's pagination cursor.
-    val oldest = rows.optJSONObject(rows.length() - 1)?.optLong("createdAt") ?: 0
-    return FeedState(
-        entries = entries,
-        olderThan = oldest.takeIf { response.optBoolean("hasMore") && it > 0 && (before == null || it < before) },
-    )
-}
-
-internal fun echoUri(vararg segments: String): Uri =
-    Uri.Builder().scheme("https").authority("endless.social").apply {
-        segments.forEach { appendPath(it) }
-    }.build()
-
-internal fun normalizeTag(text: String): String = text.trim().trimStart('#').trim().lowercase(Locale.ROOT)
-
-private fun readTags(value: Any?): List<String> {
-    val tags = when (value) {
-        is JSONArray -> List(value.length()) { index -> value.opt(index) as? String }
-        is String -> value.split(',')
-        else -> emptyList()
-    }
-    return tags.asSequence().filterNotNull().map(::normalizeTag)
-        .filter { it.isNotEmpty() && it.length <= 64 }.distinct().take(30).toList()
-}
-
-private val ipfsCid = Regex("Qm[1-9A-HJ-NP-Za-km-z]{44}|b[a-z2-7]{20,120}")
-
-private fun mediaCid(raw: Any?): String? = (raw as? String)?.takeIf(ipfsCid::matches)
-
-private fun readImageCids(data: JSONObject): List<String> =
-    (listOf(data.opt("imageIPFS")) + data.optString("imageCids").split(','))
-        .mapNotNull(::mediaCid).distinct().take(10)
-
-internal fun mediaUrl(cid: String): String = "https://ipfs.filebase.io/ipfs/$cid"

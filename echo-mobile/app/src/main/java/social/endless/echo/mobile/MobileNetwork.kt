@@ -37,8 +37,6 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import java.io.IOException
-import java.net.HttpURLConnection
-import java.net.URL
 import java.text.NumberFormat
 import java.time.LocalDate
 import java.time.format.DateTimeFormatter
@@ -48,7 +46,6 @@ import kotlinx.coroutines.coroutineScope
 import org.json.JSONException
 import org.json.JSONObject
 
-internal const val NETWORK_RELAY = "https://interpoll.endless.social"
 private const val MAX_NETWORK_RESPONSE_CHARS = 32768
 
 internal data class NetworkHealth(
@@ -103,18 +100,22 @@ internal fun MobileNetwork(
                 Row(Modifier.fillMaxWidth().padding(vertical = 13.dp),
                     verticalAlignment = Alignment.CenterVertically) {
                     val separator = colors.onSurfaceVariant.copy(alpha = .18f)
-                    RelayMetric("Gun peers", "—", Modifier.weight(1f))
-                    VerticalDivider(Modifier.height(47.dp), color = separator)
                     RelayMetric("Relay API", when {
                         loading -> "…"
                         checked?.healthy == true -> "Online"
                         checked != null -> "Degraded"
                         else -> "Offline"
-                    }, Modifier.weight(1f), highlight = checked?.healthy == true)
+                    }, Modifier.weight(1f))
                     VerticalDivider(Modifier.height(47.dp), color = separator)
-                    RelayMetric("Anonymity", "Web", Modifier.weight(1f))
+                    RelayMetric("Response", checked?.let { number.format(it.latencyMillis) + " ms" } ?: "—", Modifier.weight(1f))
                     VerticalDivider(Modifier.height(47.dp), color = separator)
-                    RelayMetric("P2P peers", "—", Modifier.weight(1f))
+                    RelayMetric("Database", when (checked?.database) {
+                        null -> "—"
+                        "connected" -> "Ready"
+                        else -> "Down"
+                    }, Modifier.weight(1f))
+                    VerticalDivider(Modifier.height(47.dp), color = separator)
+                    RelayMetric("Uptime", checked?.uptimeSeconds?.let(::uptimeLabel) ?: "—", Modifier.weight(1f))
                 }
             }
         }
@@ -291,7 +292,7 @@ internal fun MobileNetwork(
 }
 
 @Composable
-private fun RelayMetric(label: String, value: String, modifier: Modifier, highlight: Boolean = false) {
+private fun RelayMetric(label: String, value: String, modifier: Modifier) {
     Column(modifier, horizontalAlignment = Alignment.CenterHorizontally,
         verticalArrangement = Arrangement.spacedBy(4.dp)) {
         Text(value, color = MaterialTheme.colorScheme.primary, maxLines = 1,
@@ -308,6 +309,12 @@ private fun NetworkTotal(label: String, value: String, modifier: Modifier) {
             Text(label, style = MaterialTheme.typography.bodyMedium)
         }
     }
+}
+
+internal fun uptimeLabel(seconds: Long): String = when {
+    seconds >= 86_400 -> "${seconds / 86_400}d ${seconds % 86_400 / 3_600}h"
+    seconds >= 3_600 -> "${seconds / 3_600}h ${seconds % 3_600 / 60}m"
+    else -> "${seconds / 60}m"
 }
 
 private suspend fun loadNetwork(range: Int): NetworkSnapshot = coroutineScope {
@@ -351,31 +358,10 @@ internal suspend fun probeNativeRelay(): NetworkHealth? = kotlinx.coroutines.wit
 
 private fun JSONObject.nonNegative(key: String): Long? = optLong(key, -1).takeIf { it >= 0 }
 
-private fun networkReply(path: String): JSONObject? {
-    val connection = URL(NETWORK_RELAY + path).openConnection() as HttpURLConnection
-    return try {
-        connection.connectTimeout = 5_000
-        connection.readTimeout = 5_000
-        connection.instanceFollowRedirects = false
-        connection.setRequestProperty("Accept", "application/json")
-        if (connection.responseCode != HttpURLConnection.HTTP_OK) return null
-        val body = connection.inputStream.bufferedReader(Charsets.UTF_8).use { reader ->
-            val buffer = CharArray(MAX_NETWORK_RESPONSE_CHARS + 1)
-            var length = 0
-            while (length < buffer.size) {
-                val count = reader.read(buffer, length, buffer.size - length)
-                if (count < 0) break
-                length += count
-            }
-            if (length == buffer.size) return null
-            String(buffer, 0, length)
-        }
-        JSONObject(body)
-    } catch (_: IOException) {
-        null
-    } catch (_: JSONException) {
-        null
-    } finally {
-        connection.disconnect()
-    }
+private fun networkReply(path: String): JSONObject? = try {
+    relayJson(path, timeoutMillis = 5_000, maxChars = MAX_NETWORK_RESPONSE_CHARS)
+} catch (_: IOException) {
+    null
+} catch (_: JSONException) {
+    null
 }

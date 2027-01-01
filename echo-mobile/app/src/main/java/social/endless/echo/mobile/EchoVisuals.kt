@@ -1,5 +1,19 @@
 package social.endless.echo.mobile
 
+import kotlin.math.roundToInt
+import androidx.compose.ui.graphics.TileMode
+import androidx.compose.ui.graphics.ShaderBrush
+import androidx.compose.ui.graphics.Paint
+import androidx.compose.ui.graphics.ImageShader
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.Canvas
+import androidx.compose.ui.Alignment
+import androidx.compose.material3.TextButton
+import androidx.compose.material3.Text
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.ColumnScope
 import androidx.compose.foundation.layout.PaddingValues
@@ -16,18 +30,44 @@ import androidx.compose.material3.OutlinedCard
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.drawWithCache
-import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.unit.dp
 
+/** Faint scan lines. One repeating tile, so cost does not grow with the area covered. */
 internal fun Modifier.echoLines(color: Color): Modifier = if (color.alpha == 0f) this else drawWithCache {
-    val step = 3.dp.toPx()
-    onDrawBehind {
-        var y = 0f
-        while (y < size.height) {
-            drawLine(color, Offset(0f, y), Offset(size.width, y), strokeWidth = 1.dp.toPx())
-            y += step
-        }
+    val step = 3.dp.toPx().roundToInt().coerceAtLeast(2)
+    val line = 1.dp.toPx().roundToInt().coerceIn(1, step - 1)
+    val tile = ImageBitmap(1, step)
+    Canvas(tile).drawRect(0f, 0f, 1f, line.toFloat(), Paint().apply { this.color = color })
+    val brush = ShaderBrush(ImageShader(tile, TileMode.Repeated, TileMode.Repeated))
+    onDrawBehind { drawRect(brush) }
+}
+
+/** Status or empty-state line with an optional action. */
+@Composable
+internal fun EchoNotice(text: String, action: String? = null, onAction: () -> Unit = {}) {
+    Row(
+        Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp),
+        verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Text(text, Modifier.weight(1f), color = MaterialTheme.colorScheme.onSurfaceVariant,
+            style = MaterialTheme.typography.bodyMedium)
+        if (action != null) TextButton(onClick = onAction) { Text(action) }
+    }
+}
+
+internal fun plural(count: Long, noun: String): String =
+    java.text.NumberFormat.getIntegerInstance().format(count) + " " + noun + if (count == 1L) "" else "s"
+
+internal fun remainingLabel(millis: Long): String {
+    val minutes = millis / 60_000
+    return when {
+        millis <= 0 -> "Ended"
+        minutes >= 1_440 -> "${minutes / 1_440}d left"
+        minutes >= 60 -> "${minutes / 60}h ${minutes % 60}m left"
+        minutes >= 1 -> "${minutes}m left"
+        else -> "<1m left"
     }
 }
 

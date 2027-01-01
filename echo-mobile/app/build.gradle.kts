@@ -1,6 +1,15 @@
+import java.util.Properties
+
 plugins {
     id("com.android.application") version "9.4.1"
     id("org.jetbrains.kotlin.plugin.compose") version "2.2.10"
+}
+
+// The release keystore stays outside the repository, as in the Capacitor app. Without it,
+// release builds are produced unsigned.
+val signing = Properties().apply {
+    val file = File(System.getProperty("user.home"), ".interpoll-signing/keystore.properties")
+    if (file.exists()) file.inputStream().use(::load)
 }
 
 android {
@@ -11,8 +20,41 @@ android {
         applicationId = "social.endless.echo.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 1
-        versionName = "0.1.0"
+        versionCode = 2
+        versionName = "0.2.0"
+    }
+
+    androidResources {
+        localeFilters += "en"
+    }
+
+    signingConfigs {
+        if (signing.containsKey("storeFile")) create("release") {
+            storeFile = file(signing.getProperty("storeFile"))
+            storePassword = signing.getProperty("storePassword")
+            keyAlias = signing.getProperty("keyAlias")
+            keyPassword = signing.getProperty("keyPassword")
+        }
+    }
+
+    buildTypes {
+        release {
+            isMinifyEnabled = true
+            isShrinkResources = true
+            proguardFiles(getDefaultProguardFile("proguard-android-optimize.txt"))
+            signingConfig = signingConfigs.findByName("release")
+        }
+    }
+
+    packaging {
+        resources.excludes += listOf(
+            "META-INF/*.version", "META-INF/**/LICENSE*", "META-INF/*.kotlin_module",
+            "kotlin/**", "DebugProbesKt.bin", "okhttp3/internal/publicsuffix/NOTICE",
+        )
+    }
+
+    dependenciesInfo {
+        includeInApk = false
     }
 
     buildFeatures {
