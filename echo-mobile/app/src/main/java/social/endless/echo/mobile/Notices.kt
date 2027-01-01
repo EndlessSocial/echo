@@ -223,7 +223,7 @@ class MessageWorker(context: Context, parameters: WorkerParameters) : CoroutineW
     override suspend fun doWork(): Result {
         val services = applicationContext.echo
         services.checkMessages()
-        return if (services.messenger.value?.unsent == true && runAttemptCount < 8) Result.retry() else Result.success()
+        return if ((services.messenger.value?.unsent == true || services.rooms.value?.unsent == true) && runAttemptCount < 8) Result.retry() else Result.success()
     }
 
     companion object {

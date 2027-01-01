@@ -199,6 +199,66 @@ class StagingTest {
         throw AssertionError("Timed out: $what")
     }
 
+    @Test
+    fun roomsWorkWithTheirOwnerOffline() = runBlocking {
+        val scope = kotlinx.coroutines.CoroutineScope(kotlinx.coroutines.SupervisorJob() + kotlinx.coroutines.Dispatchers.Default)
+        fun keeper(key: AccountKey, dir: File): RoomKeeper {
+            val store = EncryptedStore(dir, ByteArray(32) { 7 })
+            return RoomKeeper(relays, OwnIdentity(store, key), store, scope)
+        }
+        suspend fun eventually(what: String, rooms: List<RoomKeeper>, id: String, condition: () -> Boolean) {
+            repeat(25) {
+                rooms.forEach { it.sync(id) }
+                if (condition()) return
+                delay(200)
+            }
+            throw AssertionError("Timed out: $what")
+        }
+        try {
+            val annKey = AccountKey.generate()
+            val annDir = folder.newFolder("ann-room")
+            val ann = keeper(annKey, annDir)
+            val bob = keeper(AccountKey.generate(), folder.newFolder("bob-room"))
+            val cat = keeper(AccountKey.generate(), folder.newFolder("cat-room"))
+            val id = ann.create("Riders", "At night")
+            assertEquals(id, RoomKeeper.roomFrom("https://endless.social/join/chatroom/" + urlEncode(id) + "#epoch-v1"))
+            until("room stored") { runBlocking { relays.node("$NAMESPACE/chatrooms/$id") } != null }
+            assertFalse(bob.join(id, "Bob"))
+            assertFalse(cat.join(id, "Cat"))
+            eventually("two requests", listOf(ann), id) { ann.rooms.value[id]!!.requests.size == 2 }
+            ann.rooms.value[id]!!.requests.forEach { ann.answer(id, it, accept = true) }
+            eventually("both in", listOf(bob, cat), id) { listOf(bob, cat).all { it.rooms.value[id]!!.member } }
+            assertEquals("Riders", bob.rooms.value[id]!!.name)
+
+            // The owner is away, and the others go on.
+            bob.send(id, "Who rides?", "Bob")
+            eventually("cat reads", listOf(bob, cat), id) { cat.rooms.value[id]!!.items.any { it.text == "Who rides?" } }
+            assertEquals(1, cat.unread(cat.rooms.value[id]!!))
+            val message = cat.rooms.value[id]!!.items.single().row.id
+            cat.send(id, "", "Cat", mapOf("k" to "react", "target" to message, "emoji" to "👍"))
+            eventually("bob sees it", listOf(cat, bob), id) { bob.rooms.value[id]!!.items.single().reactions["👍"]?.first == 1 }
+            val back = keeper(annKey, annDir)
+            eventually("ann catches up", listOf(back), id) { back.rooms.value[id]!!.items.singleOrNull()?.reactions?.isNotEmpty() == true }
+
+            cat.leave(id)
+            eventually("cat is out", listOf(back), id) { back.rooms.value[id]!!.state!!.members.size == 2 }
+            bob.sync(id)
+            bob.send(id, "Just us", "Bob")
+            eventually("ann reads", listOf(bob, back), id) { back.rooms.value[id]!!.items.any { it.text == "Just us" } }
+            // With the connection open, news arrive without asking.
+            bob.start()
+            back.start()
+            back.send(id, "Live", "Ann")
+            until("bob hears at once") { bob.rooms.value[id]!!.items.any { it.text == "Live" } }
+            bob.stop()
+            back.stop()
+            back.leave(id)
+            eventually("closed", listOf(bob), id) { !bob.rooms.value[id]!!.member }
+        } finally {
+            scope.coroutineContext[kotlinx.coroutines.Job]!!.cancel()
+        }
+    }
+
     /** A modified client can reuse message ids. Every row still needs its own. */
     @Test
     fun repeatedMessageIdsStayApart() = runBlocking {

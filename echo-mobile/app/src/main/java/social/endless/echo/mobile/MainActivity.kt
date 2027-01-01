@@ -70,6 +70,7 @@ import androidx.lifecycle.compose.LifecycleResumeEffect
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
+import social.endless.echo.mobile.core.RoomKeeper
 import social.endless.echo.mobile.core.JobState
 
 class MainActivity : ComponentActivity() {
@@ -385,11 +386,17 @@ private fun EchoFeed(
                     "create" -> openScreen(EchoScreen.Drafts)
                     "search" -> { searchReturn = EchoTab.Feed; tab = EchoTab.Search }
                     "saved" -> tab = EchoTab.Saved
-                    "messages" -> { tab = EchoTab.Messages; chatWith = path.getOrNull(2)?.let(::accountFrom) }
+                    "messages" -> { tab = EchoTab.Messages; chatWith = path.getOrNull(2)?.let { RoomKeeper.roomFrom(it) ?: accountFrom(it) } }
                     "feed" -> tab = EchoTab.Feed
                 }
             }
             path.firstOrNull() == "post" && id.startsWith("post-") -> openItem("post", id)
+            path.firstOrNull() == "join" && id == "chatroom" && RoomKeeper.roomFrom(path.getOrNull(2).orEmpty()) != null -> {
+                screenStack = arrayListOf()
+                closeDetail()
+                tab = EchoTab.Messages
+                chatWith = RoomKeeper.roomFrom(path[2])
+            }
             path.firstOrNull() in listOf("user", "chat") && accountFrom(id) != null -> {
                 screenStack = arrayListOf()
                 closeDetail()
@@ -1005,7 +1012,6 @@ private fun EchoFeed(
                 onOpened = { chatWith = it },
                 hidden = appearance.hidden,
                 onHide = appearance::hide,
-                onOpenWeb = ::openWeb,
                 modifier = content,
                 onThreadVisibility = { localThreadOpen = it },
             )

@@ -42,6 +42,9 @@ import social.endless.echo.mobile.core.Receipt
 import social.endless.echo.mobile.core.RecordSigner
 import social.endless.echo.mobile.core.RelayAddresses
 import social.endless.echo.mobile.core.Relays
+import social.endless.echo.mobile.core.Room
+import social.endless.echo.mobile.core.RoomKeeper
+import social.endless.echo.mobile.core.RoomRow
 import social.endless.echo.mobile.core.hex
 import social.endless.echo.mobile.core.long
 import social.endless.echo.mobile.core.randomBytes
@@ -163,6 +166,8 @@ internal class EchoServices(private val app: Application) {
     private val messengerState = MutableStateFlow<Messenger?>(null)
     /** Null until the person turned messages on and their keys were opened. */
     val messenger: StateFlow<Messenger?> = messengerState
+    private val roomsState = MutableStateFlow<RoomKeeper?>(null)
+    val rooms: StateFlow<RoomKeeper?> = roomsState
     private val messengerLock = Mutex()
     private var messengerTasks: kotlinx.coroutines.Job? = null
     /** The conversation on screen, which needs no notification. */
@@ -182,14 +187,21 @@ internal class EchoServices(private val app: Application) {
                 val short = account.publicKey.take(16)
                 val sealed = SealedFile(app, "messages-key-$short.json", "echo-mobile-messages-v1")
                 val key = sealed.read() ?: randomBytes(32).also(sealed::write)
-                val opened = Messenger(relays, account, EncryptedStore(File(private, "messages-$short"), key), scope)
+                val store = EncryptedStore(File(private, "messages-$short"), key)
+                val opened = Messenger(relays, account, store, scope)
+                val keeper = RoomKeeper(relays, opened.identity, store, scope)
                 importOldDrafts(app, opened)
                 preferences.edit().putBoolean("messages-on", true).apply()
                 messengerTasks = scope.launch {
+                    launch { keeper.received.collect { (room, row) -> announceRoom(room, row) } }
                     opened.received.collect { (chat, message) -> announce(chat, message) }
                 }
+                roomsState.value = keeper
                 messengerState.value = opened
-                if (visible) opened.start()
+                if (visible) {
+                    opened.start()
+                    keeper.start()
+                }
                 null
             } catch (_: java.security.GeneralSecurityException) {
                 "This phone couldn’t open your message keys."
@@ -198,6 +210,21 @@ internal class EchoServices(private val app: Application) {
             }
         }
     }
+
+    private fun announceRoom(room: Room, row: RoomRow) {
+        // Joining a room brings older messages with it. Those are not news.
+        if (visible && openChat == room.id || row.at < System.currentTimeMillis() - 86_400_000L || row.at <= room.readAt) return
+        val settings = app.getSharedPreferences("echo-mobile-settings", 0)
+        if (row.sender in settings.getStringSet("hidden-people", emptySet()).orEmpty()) return
+        val locked = settings.getBoolean("app-lock", false)
+        val item = room.items.firstOrNull { it.row.id == row.id } ?: return
+        Notices.show(app, Notices.MESSAGES, "chat:" + room.id, if (locked) "New message" else room.name,
+            if (locked) "Open Echo to read it." else row.senderName + ": " + roomPreview(item), echoUri("app", "messages", room.id))
+    }
+
+    /** Shown to the members of group rooms only. */
+    fun roomName(): String = preferences.getString("room-name", null) ?: profileState.value.displayName.ifBlank { "Guest " + accountId.orEmpty().take(4) }
+    fun saveRoomName(name: String) = preferences.edit().putString("room-name", name.trim()).apply()
 
     private fun announce(chat: Chat, message: ChatMessage) {
         val hidden = app.getSharedPreferences("echo-mobile-settings", 0).getStringSet("hidden-people", emptySet()).orEmpty()
@@ -213,11 +240,13 @@ internal class EchoServices(private val app: Application) {
     fun onVisible(visible: Boolean) {
         this.visible = visible
         if (visible) {
+            roomsState.value?.start()
             if (messengerState.value != null) messengerState.value?.start() else if (messagesOn) scope.launch { openMessages() }
             if (outbox.unfinished) sendNow()
         } else messengerState.value?.let {
             it.stop()
-            if (it.unsent) MessageWorker.schedule(app)
+            roomsState.value?.stop()
+            if (it.unsent || roomsState.value?.unsent == true) MessageWorker.schedule(app)
         }
     }
 
@@ -226,20 +255,27 @@ internal class EchoServices(private val app: Application) {
         if (messengerState.value == null) openMessages()
         val messenger = messengerState.value ?: return
         messenger.poll()
+        roomsState.value?.poll()
         // The app may have been opened in the meantime.
-        if (visible) messenger.start()
+        if (visible) {
+            messenger.start()
+            roomsState.value?.start()
+        }
+    }
+
+    suspend fun uploadPhoto(source: android.net.Uri): Attachment = withContext(Dispatchers.IO) {
+        val name = preparePhoto(app, source, photos, edge = 1_600, bytes = 600 * 1024)
+        val file = File(photos, name)
+        try {
+            Attachment.send(relays, checkNotNull(signer()), file.readBytes(), "image/jpeg", name)
+        } finally {
+            file.delete()
+        }
     }
 
     suspend fun sendPhoto(peer: String, source: android.net.Uri): String? = withContext(Dispatchers.IO) {
         try {
-            val name = preparePhoto(app, source, photos, edge = 1_600, bytes = 600 * 1024)
-            val file = File(photos, name)
-            try {
-                val sent = Attachment.send(relays, checkNotNull(signer()), file.readBytes(), "image/jpeg", name)
-                messengerState.value?.send(peer, sent.toMessage())
-            } finally {
-                file.delete()
-            }
+            messengerState.value?.send(peer, uploadPhoto(source).toMessage())
             null
         } catch (_: java.io.IOException) {
             "The photo couldn’t be sent. Check your connection and try again."
@@ -302,6 +338,9 @@ internal class EchoServices(private val app: Application) {
         messengerState.value?.stop()
         messengerTasks?.cancel()
         messengerState.value = null
+        roomsState.value?.stop()
+        roomsState.value = null
+        preferences.edit().remove("room-name").apply()
         preferences.edit().putBoolean("messages-on", false).apply()
         Notices.clearAll(app)
         accountState.value = next

@@ -18,7 +18,7 @@ import javax.crypto.spec.SecretKeySpec
  * A file in a private message. The relay stores only ciphertext; the key travels inside the
  * encrypted message. Same format as src/services/chatMediaService.ts.
  */
-internal class Attachment private constructor(private val fields: Map<String, Any?>) {
+internal class Attachment private constructor(val fields: Map<String, Any?>) {
     val id get() = fields.text("mediaId")
     val type get() = fields.text("mediaType")
     val name get() = fields.text("mediaName")
@@ -73,8 +73,12 @@ internal class Attachment private constructor(private val fields: Map<String, An
             } catch (_: Js.ParseException) {
                 return null
             }
-            val media = fields.obj("media") ?: return null
-            if (fields["_encryptedMedia"] != 1L || media["version"] != 1L || !safeId.matches(media.text("mediaId"))) return null
+            return if (fields["_encryptedMedia"] == 1L) fields.obj("media")?.let(::of) else null
+        }
+
+        /** The description of a file, as messages and rooms carry it. */
+        fun of(media: Map<String, Any?>): Attachment? {
+            if (media["version"] != 1L || !safeId.matches(media.text("mediaId"))) return null
             // Checked here, so that a broken key from somebody else can never fail later on screen.
             val usable = try {
                 canonicalBase64(media.text("mediaKey")).size == 32 && canonicalBase64(media.text("mediaIV")).size == 12

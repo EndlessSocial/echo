@@ -69,6 +69,8 @@ internal class Messenger(
     private val signer = RecordSigner(account)
     private val lock = Mutex()
     private val own by lazy { OwnIdentity(store, account) }
+    /** Group rooms use the same device identity. */
+    val identity: OwnIdentity get() = own
     private val sessions = HashMap<String, Conversation>()
     private val early = ArrayList<Pair<Map<String, Any?>, Long>>()
     private val chatState = MutableStateFlow(load())

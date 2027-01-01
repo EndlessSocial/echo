@@ -184,6 +184,10 @@ internal class Relays(private val addresses: RelayAddresses) {
         client.newBuilder().pingInterval(30, TimeUnit.SECONDS).build()
             .newWebSocket(Request.Builder().url(socketUrl(addresses.api, "/")).build(), listener)
 
+    fun openGraphSocket(listener: WebSocketListener): WebSocket =
+        client.newBuilder().pingInterval(30, TimeUnit.SECONDS).build()
+            .newWebSocket(Request.Builder().url(socketUrl(addresses.graph, "/gun")).build(), listener)
+
     companion object {
         // Keep receive() outside: catching its cancellation here would turn the loops above into busy loops.
         private fun parseFrame(text: String): Map<String, Any?>? = try {

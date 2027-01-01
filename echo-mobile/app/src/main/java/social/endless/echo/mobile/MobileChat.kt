@@ -1,7 +1,6 @@
 package social.endless.echo.mobile
 
 import android.content.Context
-import android.net.Uri
 import android.text.format.DateUtils
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
@@ -81,7 +80,10 @@ import social.endless.echo.mobile.core.Chat
 import social.endless.echo.mobile.core.ChatMessage
 import social.endless.echo.mobile.core.Delivery
 import social.endless.echo.mobile.core.Messenger
+import social.endless.echo.mobile.core.Room
+import social.endless.echo.mobile.core.RoomKeeper
 import social.endless.echo.mobile.core.isAccountId
+import social.endless.echo.mobile.core.isRoomId
 import social.endless.echo.mobile.core.visible
 import java.io.IOException
 
@@ -100,7 +102,6 @@ internal fun MobileMessages(
     onOpened: (String?) -> Unit,
     hidden: Set<String>,
     onHide: (String) -> Unit,
-    onOpenWeb: (Uri) -> Unit,
     modifier: Modifier = Modifier,
     onThreadVisibility: (Boolean) -> Unit = {},
 ) {
@@ -134,24 +135,31 @@ internal fun MobileMessages(
     }
     val chats by current.chats.collectAsState()
     val status by current.status.collectAsState()
-    LaunchedEffect(openWith, current) { if (openWith != null) current.open(openWith, "") }
+    val keeper by services.rooms.collectAsState()
+    val rooms by remember(keeper) { keeper?.rooms ?: kotlinx.coroutines.flow.MutableStateFlow(emptyMap()) }.collectAsState()
+    val roomId = openWith?.takeIf(::isRoomId)
+    LaunchedEffect(openWith, current) { if (openWith != null && roomId == null) current.open(openWith, "") }
     val chat = openWith?.let(chats::get)
-    SideEffect { reportThread(chat != null) }
-    if (chat != null) {
+    SideEffect { reportThread(chat != null || roomId != null) }
+    val currentRooms = keeper
+    if (roomId != null && currentRooms != null) {
+        RoomThread(currentRooms, roomId, rooms[roomId], modifier, onClose = { onOpened(null) }, onMessage = { onOpened(it) })
+    } else if (chat != null) {
         ChatThread(current, chat, status, modifier, onClose = { onOpened(null) }, onHide = { onHide(chat.peer); onOpened(null) })
     } else {
-        ChatList(current, chats.values.filter { it.peer !in hidden && !it.removed }, status, onOpened, onOpenWeb, modifier)
+        ChatList(current, chats.values.filter { it.peer !in hidden && !it.removed }, currentRooms, rooms.values.toList(), status, onOpened, modifier)
     }
 }
 
 @Composable
 private fun ChatList(
-    messenger: Messenger, chats: List<Chat>, status: Messenger.Status, onOpen: (String) -> Unit, onOpenWeb: (Uri) -> Unit, modifier: Modifier,
+    messenger: Messenger, chats: List<Chat>, keeper: RoomKeeper?, rooms: List<Room>, status: Messenger.Status, onOpen: (String) -> Unit, modifier: Modifier,
 ) {
     val colors = MaterialTheme.colorScheme
     val scope = rememberCoroutineScope()
     var filter by rememberSaveable { mutableStateOf("") }
     var adding by rememberSaveable { mutableStateOf(false) }
+    var creating by rememberSaveable { mutableStateOf(false) }
     val context = LocalContext.current
     val watch = context.echo.watch
     var notices by remember { mutableStateOf(watch.enabled && Notices.allowed(context)) }
@@ -184,6 +192,18 @@ private fun ChatList(
                     }
                 }
             }
+            if (keeper != null) {
+                item {
+                    Row(Modifier.fillMaxWidth().padding(start = 14.dp, end = 4.dp), verticalAlignment = Alignment.CenterVertically) {
+                        Text("Group rooms", Modifier.weight(1f), style = MaterialTheme.typography.titleSmall, color = colors.onSurfaceVariant)
+                        TextButton(onClick = { creating = true }) { Text("New room") }
+                    }
+                }
+                items(rooms.filter { filter.isBlank() || it.name.contains(filter.trim(), true) }.sortedByDescending { it.items.lastOrNull()?.row?.at ?: 0 }, key = Room::id) { room ->
+                    RoomRowView(keeper, room) { onOpen(room.id) }
+                }
+                item { Text("People", Modifier.padding(start = 14.dp, top = 12.dp, bottom = 4.dp), style = MaterialTheme.typography.titleSmall, color = colors.onSurfaceVariant) }
+            }
             if (sorted.isEmpty()) item {
                 EchoNotice(if (filter.isBlank()) "No messages yet. Start one with a person’s profile link or account ID, or from a reply they wrote." else "No matches.")
             }
@@ -209,36 +229,38 @@ private fun ChatList(
                             style = MaterialTheme.typography.bodyMedium, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
                     }
-                    if (chat.unread > 0) Box(Modifier.background(colors.primary, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp)
-                        .semantics { contentDescription = plural(chat.unread.toLong(), "new message") }) {
-                        Text(chat.unread.coerceAtMost(99).toString(), color = colors.onPrimary, style = MaterialTheme.typography.labelMedium)
-                    }
+                    if (chat.unread > 0) UnreadBadge(chat.unread)
                 }
             }
-            item {
-                TextButton(onClick = { onOpenWeb(echoUri("chatrooms")) }, modifier = Modifier.padding(6.dp)) { Text("Group rooms on the web") }
-            }
         }
+    }
+    if (creating && keeper != null) CreateRoomDialog(keeper) { id ->
+        creating = false
+        if (id != null) onOpen(id)
     }
     if (adding) {
         var who by remember { mutableStateOf("") }
         var name by remember { mutableStateOf("") }
-        val account = accountFrom(who)
+        val invited = RoomKeeper.roomFrom(who)
+        val account = if (invited == null) accountFrom(who) else null
         val mine = LocalContext.current.echo.accountId
         AlertDialog(
             onDismissRequest = { adding = false },
             title = { Text("New message") },
             text = {
                 Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(who, { who = it.take(300) }, label = { Text("Profile link or account ID") }, maxLines = 3)
+                    OutlinedTextField(who, { who = it.take(300) }, label = { Text("Profile link, account ID or room invite") }, maxLines = 3)
                     OutlinedTextField(name, { name = it.take(60) }, label = { Text("Name, only for you") }, singleLine = true)
-                    if (who.isNotBlank() && account == null) Text("This contains no account ID.", color = colors.error)
+                    if (who.isNotBlank() && account == null && invited == null) Text("This contains no account ID or invite.", color = colors.error)
                     if (account != null && account == mine) Text("This is your own account.", color = colors.error)
                 }
             },
             confirmButton = {
-                TextButton(enabled = account != null && account != mine, onClick = {
-                    scope.launch {
+                TextButton(enabled = invited != null || (account != null && account != mine), onClick = {
+                    if (invited != null) {
+                        adding = false
+                        onOpen(invited)
+                    } else                     scope.launch {
                         messenger.open(checkNotNull(account), name)
                         adding = false
                         onOpen(account)
@@ -247,6 +269,14 @@ private fun ChatList(
             },
             dismissButton = { TextButton(onClick = { adding = false }) { Text("Cancel") } },
         )
+    }
+}
+
+@Composable
+internal fun UnreadBadge(count: Int) {
+    Box(Modifier.background(MaterialTheme.colorScheme.primary, CircleShape).padding(horizontal = 8.dp, vertical = 3.dp)
+        .semantics { contentDescription = plural(count.toLong(), "new message") }) {
+        Text(count.coerceAtMost(99).toString(), color = MaterialTheme.colorScheme.onPrimary, style = MaterialTheme.typography.labelMedium)
     }
 }
 
@@ -495,7 +525,7 @@ private fun MessageBubble(message: ChatMessage, onRetry: () -> Unit) {
 }
 
 @Composable
-private fun AttachmentView(attachment: Attachment) {
+internal fun AttachmentView(attachment: Attachment) {
     val context = LocalContext.current
     val services = context.echo
     val scope = rememberCoroutineScope()
@@ -546,7 +576,7 @@ private fun decodeBounded(content: ByteArray): ImageBitmap? {
 }
 
 @Composable
-private fun ChatAvatar(name: String) {
+internal fun ChatAvatar(name: String) {
     val colors = MaterialTheme.colorScheme
     val initials = name.trim().split(Regex("\\s+")).mapNotNull { word -> word.firstOrNull(Char::isLetterOrDigit)?.uppercaseChar() }
         .take(2).joinToString("").ifEmpty { "?" }
@@ -556,7 +586,7 @@ private fun ChatAvatar(name: String) {
 }
 
 @Composable
-private fun ChatIcon(label: String, path: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
+internal fun ChatIcon(label: String, path: String, active: Boolean = false, enabled: Boolean = true, onClick: () -> Unit) {
     val colors = MaterialTheme.colorScheme
     IconButton(onClick = onClick, enabled = enabled, modifier = Modifier.size(48.dp)
         .background(if (active) colors.primary else Color.Transparent, EchoControlShape)

@@ -30,7 +30,8 @@ const entry = `
   export { getOrCreateAuthenticatedIdentityBundle, SignalSession, getSafetyNumber } from './src/services/signalProtocol.ts';
   export { verifyAuthenticatedBundle } from './src/services/dmIdentity.ts';
   export { envelopeDigest } from './src/services/dmDelivery.ts';
-  export { KeyService } from './src/services/keyService.ts';`;
+  export { KeyService } from './src/services/keyService.ts';
+  export { GroupSecurity, sealTo, openSeal, joinContext, epochHash } from './src/services/groupSecurity.ts';`;
 const { outputFiles } = await build({
   stdin: { contents: entry, resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node',
   alias: { '@': path.join(root, 'src') }, logLevel: 'error', external: ['crypto', 'buffer'],
@@ -50,12 +51,24 @@ const web = await import('data:text/javascript;base64,' + Buffer.from(outputFile
     return import(out);
   });
 
+// Group rooms ask the key service for the current account.
 const privateKey = process.argv[2];
 const me = web.KeyService.getPublicKey(privateKey);
 const own = () => web.getOrCreateAuthenticatedIdentityBundle(me, privateKey);
 const sessions = new Map();
 const session = (peer) => sessions.get(peer) ?? sessions.set(peer, new web.SignalSession(me, peer)).get(peer);
+const group = async () => new web.GroupSecurity(await own());
 const commands = {
+  roomCreate: async ({ name, description }) => ({ epoch: await (await group()).create(name, description) }),
+  roomAdopt: async ({ epoch }) => { const s = await (await group()).adopt(epoch); return { name: s.info.name, members: s.epoch.members.length }; },
+  roomAdd: async ({ room, member }) => ({ epoch: await (await group()).change(room, { add: member }) }),
+  roomRemove: async ({ room, member }) => ({ epoch: await (await group()).change(room, { remove: member }) }),
+  roomWrite: async ({ room, text, x }) => {
+    const g = await group(); const envelope = await g.candidate(room, text, 'Web', x); await g.publishOwn(room, envelope); return { envelope };
+  },
+  roomRead: async ({ room, envelope }) => { const { row } = await (await group()).receive(room, envelope); return { text: row.text, name: row.senderName, ext: row.ext ?? null }; },
+  sealJoin: async ({ to, room, id, text }) => ({ sealed: await web.sealTo(to, text, web.joinContext(room, id)) }),
+  openJoin: async ({ sealed, room, id }) => ({ text: await web.openSeal(await own(), sealed, web.joinContext(room, id)) }),
   account: async () => ({ account: me }),
   bundle: async () => ({ bundle: (await own()).bundle }),
   encrypt: async ({ peer, text, bundle }) => ({ envelope: await session(peer).encrypt(text, await own(), bundle) }),
