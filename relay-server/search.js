@@ -25,7 +25,7 @@ export async function recordForIndexing(type, claimed, { retryMs = INDEX_RETRY_M
     const rows = await queryMySQL('SELECT data FROM gun_nodes WHERE soul = ? LIMIT 1', [`${NAMESPACE}/${root}/${id}`]);
     try {
       const d = rows?.[0] && JSON.parse(rows[0].data);
-      if (d?.[body]) return d.isPrivate === true ? null : { ...d, id, communitySlug: d.communityId || '' };
+      if (d?.[body]) return d.isPrivate === true || d.isEncrypted === true ? null : { ...d, id, communitySlug: d.communityId || '' };
     } catch { return null; }
   }
   if (claimed.isPrivate || claimed.isEncrypted) return null;
@@ -186,7 +186,8 @@ export async function searchContent(query, filters = {}) {
     }
 
     // ── Static filters ──────────────────────────────────────────────────────
-    const filterClauses = [];
+    // Moderator-removed items stay indexed for review, but must not surface in public results.
+    const filterClauses = [`(mod_status IS NULL OR mod_status != 'removed')`];
     const filterParams  = [];
     if (filters.type)      { filterClauses.push('type = ?');      filterParams.push(filters.type); }
     if (filters.community) { filterClauses.push('community = ?'); filterParams.push(filters.community); }
