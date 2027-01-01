@@ -971,7 +971,7 @@ p {
     border-bottom: 1px solid var(--app-border) !important;
     box-shadow: none !important;
     margin: 0 !important;
-    padding-inline: 8px !important;
+    padding-inline: 16px 14px !important;
   }
   .poll-card:hover,
   .post-card:hover {
@@ -1017,3 +1017,47 @@ ion-toast.app-toast--warning::part(icon) { color: #f59e0b; }
 ion-toast.app-toast--danger::part(icon)  { color: #ef4444; }
 ion-toast.app-toast--primary::part(icon),
 ion-toast.app-toast--medium::part(icon)  { color: var(--ion-color-primary, #e6e6e6); }
+
+
+/* Landing-page accent: a soft green hairline across the top of each feed card,
+   and a faint green edge on hover (same gradient as the SSR landing .glow). */
+.post-card, .poll-card { position: relative; }
+.post-card::before, .poll-card::before {
+  content: ''; position: absolute; top: -1px; left: 6%; right: 6%; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(61, 255, 122, .85), transparent);
+}
+.post-card::after, .poll-card::after {
+  content: ''; position: absolute; left: 0; top: 18%; bottom: 18%; width: 2px; pointer-events: none;
+  background: linear-gradient(180deg, transparent, rgba(61, 255, 122, .6), transparent);
+  opacity: 0; transition: opacity 160ms ease;
+}
+.post-card:hover::after, .poll-card:hover::after { opacity: 1; }
+html:not(.dark) .post-card::before, html:not(.dark) .poll-card::before {
+  background: linear-gradient(90deg, transparent, rgba(22, 163, 74, .45), transparent);
+}
+
+/* Same green accent inside cards: a fading line above the action row, and short
+   fading dividers between the action buttons. */
+.post-footer, .poll-footer { position: relative; }
+.post-footer::before, .poll-footer::before {
+  content: ''; position: absolute; top: 0; left: 0; right: 0; height: 1px; pointer-events: none;
+  background: linear-gradient(90deg, transparent, rgba(61, 255, 122, .45), transparent);
+}
+.poll-footer { border-top-color: transparent !important; }
+.post-footer { padding-top: 10px; }
+.post-actions > * + *, .poll-stats > * + *, .poll-actions > * + * { position: relative; }
+.post-actions > * + *::before, .poll-stats > * + *::before, .poll-actions > * + *::before {
+  content: ''; position: absolute; left: -2px; top: 18%; bottom: 18%; width: 1px; pointer-events: none;
+  background: linear-gradient(180deg, transparent, rgba(61, 255, 122, .7), transparent);
+}
+html:not(.dark) .post-footer::before, html:not(.dark) .poll-footer::before { background: linear-gradient(90deg, transparent, rgba(22, 163, 74, .4), transparent); }
+
+/* Card action rows scroll sideways instead of squeezing the buttons. */
+.post-footer, .poll-footer { overflow-x: auto !important; overflow-y: hidden; scrollbar-width: none; -webkit-overflow-scrolling: touch; overscroll-behavior-x: contain; }
+.post-footer::-webkit-scrollbar, .poll-footer::-webkit-scrollbar { display: none; }
+.post-actions, .poll-stats, .poll-actions { overflow: visible !important; flex-shrink: 0 !important; }
+.post-actions > *, .poll-stats > *, .poll-actions > * { flex-shrink: 0 !important; }
+.post-actions > * + *, .poll-stats > * + *, .poll-actions > * + * { margin-left: 5px; }
+.post-actions > * + *::before, .poll-stats > * + *::before, .poll-actions > * + *::before { left: -4px; }
+.poll-stats, .post-actions { flex: 0 0 auto !important; min-width: max-content; }
+.poll-actions, .post-footer > :last-child:not(:first-child) { margin-left: 10px !important; }

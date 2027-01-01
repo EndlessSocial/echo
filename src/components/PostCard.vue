@@ -570,7 +570,7 @@ function formatViewCount(n: number): string {
 @media (min-width: 768px) { .post-media-chip { display: block; } }
 
 @media (max-width: 576px) {
-  .post-card  { padding: 14px 12px 12px; }
+  .post-card  { padding: 14px 16px 12px 18px; }
   .post-title { font-size: 15px; }
 }
 </style>

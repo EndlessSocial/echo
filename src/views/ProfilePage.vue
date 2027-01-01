@@ -9,6 +9,9 @@
         </ion-buttons>
         <ion-title>{{ $ui("Profile") }}</ion-title>
         <ion-buttons slot="end">
+          <button class="settings-btn" @click="$router.push({ path: '/feedback', query: { from: '/profile' } })" :title="$ui('Send feedback')" :aria-label="$ui('Send feedback')">
+            <svg viewBox="0 0 24 24" fill="none" width="22" height="22" aria-hidden="true"><path d="M21 15a2 2 0 01-2 2H7l-4 4V5a2 2 0 012-2h14a2 2 0 012 2z" stroke="currentColor" stroke-width="1.7" stroke-linejoin="round"/><path d="M8 9h8M8 13h5" stroke="currentColor" stroke-width="1.7" stroke-linecap="round"/></svg>
+          </button>
           <button class="settings-btn" @click="$router.push('/settings')" :title="$ui('Settings')">
             <ion-icon :icon="settingsOutline"></ion-icon>
           </button>

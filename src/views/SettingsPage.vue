@@ -29,6 +29,8 @@
         <!-- ══════════════════════ GENERAL TAB ══════════════════════ -->
         <div v-if="activeTab === 'general'">
           <div class="settings-card"><LanguagePicker /></div>
+          <button class="block-btn outline" style="margin-bottom: 12px" @click="$router.push({ path: '/feedback', query: { from: '/settings' } })">
+            {{ $ui("Send feedback or report a bug") }} </button>
 
           <!-- Account card -->
           <div class="settings-card">

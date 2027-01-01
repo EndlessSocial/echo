@@ -1747,6 +1747,34 @@ async function handleRequest(req, res) {
     return;
   }
 
+  // ── In-app feedback ────────────────────────────────────────────────────────
+  // POST /api/user-feedback — { kind, message, contact?, path?, appVersion? }.
+  // Appended to data/feedback.jsonl; read it on the server. 5/min per IP.
+  if (req.method === 'POST' && url.pathname === '/api/user-feedback') {
+    const fbCheck = rateLimiter.checkHttp(`feedback:${clientIp}`, 5);
+    if (!fbCheck.allowed) { res.writeHead(429, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Too many requests' })); return; }
+    parseBodyWithLimit(req, res, 8192).then((data) => {
+      if (!data) return;
+      const clip = (v, n) => (typeof v === 'string' ? v.trim().slice(0, n) : '');
+      const KINDS = new Set(['bug', 'idea', 'other']);
+      const message = clip(data.message, 4000);
+      if (message.length < 3) { res.writeHead(400, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Message is required' })); return; }
+      const entry = {
+        at: new Date().toISOString(),
+        kind: KINDS.has(data.kind) ? data.kind : 'other',
+        message,
+        contact: clip(data.contact, 200),
+        path: clip(data.path, 300),
+        ua: clip(req.headers['user-agent'], 300),
+        appVersion: clip(data.appVersion, 60),
+      };
+      fs.appendFile(new URL('./data/feedback.jsonl', import.meta.url), JSON.stringify(entry) + '\n', (err) => {
+        if (err) { res.writeHead(500, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ error: 'Could not save feedback' })); return; }
+        res.writeHead(201, { 'Content-Type': 'application/json' }); res.end(JSON.stringify({ ok: true }));
+      });
+    }); return;
+  }
+
   // ── Visitor funnel beacon (landing page + app) ─────────────────────────────
   // GET /api/visit.js — drop-in tracker for the SSR landing page.
   if (req.method === 'GET' && url.pathname === '/api/visit.js') {

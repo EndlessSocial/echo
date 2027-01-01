@@ -84,6 +84,9 @@ export const routes: Array<RouteRecordRaw> = [
   },
   { path: '/monetization', name: 'Monetization', component: () => import('../views/MonetizationPage.vue') },
   { path: '/resilience', name: 'Resilience', component: () => import('../views/ResiliencePage.vue') },
+  // The mod panel is a static page on the relay host.
+  { path: '/mod', redirect: () => { window.location.replace('https://interpoll.endless.social/mod.html'); return '/home'; } },
+  { path: '/feedback', name: 'Feedback', component: () => import('../views/FeedbackPage.vue') },
   { path: '/chatroom/:roomId', name: 'ChatRoom', component: () => import('../views/ChatRoomPage.vue'), props: true },
   // Groups now live in the Messages tab alongside direct chats.
   { path: '/chatrooms', name: 'ChatRoomList', redirect: { path: '/home', query: { tab: 'chat' } } },

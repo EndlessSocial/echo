@@ -501,7 +501,21 @@ function formatViewCount(n: number): string {
 
 
 /* ── Desktop feed card (matches the "Your network" design; phones keep the compact layout) ── */
-.poll-sub, .option-radio, .option-pct { display: none; }
+.poll-sub, .option-pct { display: none; }
+/* Phones: options look like choices (radio + tappable row), as on desktop. */
+@media (max-width: 767px) {
+  .option-preview {
+    padding: 9px 12px; margin-bottom: 6px; border-radius: 10px;
+    border: 1px solid var(--app-border); background: rgba(255, 255, 255, 0.02);
+  }
+  .option-info { align-items: center; justify-content: flex-start; margin-bottom: 0; }
+  .option-radio {
+    display: block; flex-shrink: 0; width: 16px; height: 16px; box-sizing: border-box;
+    border-radius: 50%; border: 1.5px solid rgba(61, 255, 122, 0.55);
+  }
+  .option-text { flex: 1; min-width: 0; }
+  .option-preview .option-bar { margin-top: 7px; }
+}
 @media (min-width: 768px) {
   .poll-card { padding: 18px 22px 14px; }
   .poll-badge { display: none; }
@@ -536,7 +550,7 @@ function formatViewCount(n: number): string {
 }
 
 @media (max-width: 576px) {
-  .poll-card { padding: 14px 12px 12px; }
+  .poll-card { padding: 14px 16px 12px 18px; }
   .poll-question { font-size: 16px; }
 }
 </style>
