@@ -20,8 +20,8 @@ android {
         applicationId = "social.endless.echo.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 2
-        versionName = "0.2.0"
+        versionCode = 3
+        versionName = "0.3.0"
     }
 
     androidResources {
@@ -64,6 +64,9 @@ android {
 
 dependencies {
     implementation("androidx.browser:browser:1.10.0")
+    implementation("com.squareup.okhttp3:okhttp:5.5.1")
+    implementation("androidx.work:work-runtime:2.12.0")
+    implementation("fr.acinq.secp256k1:secp256k1-kmp-jni-android:0.26.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
     implementation("androidx.media3:media3-exoplayer:1.9.2")
     implementation("androidx.media3:media3-ui:1.9.2")
@@ -73,6 +76,7 @@ dependencies {
     implementation("androidx.compose.material3:material3")
     implementation("androidx.lifecycle:lifecycle-viewmodel-ktx:2.10.0")
     testImplementation("junit:junit:4.13.2")
+    testImplementation("fr.acinq.secp256k1:secp256k1-kmp-jni-jvm:0.26.0")
     // Android's own org.json is a stub in local tests.
     testImplementation("org.json:json:20250517")
 }
