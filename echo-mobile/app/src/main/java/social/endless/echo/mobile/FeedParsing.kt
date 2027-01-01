@@ -189,6 +189,3 @@ internal fun readImageCids(data: JSONObject): List<String> =
 
 internal fun mediaUrl(cid: String): String = "https://ipfs.filebase.io/ipfs/$cid"
 
-/** What Coil should load for an image reference taken from a post. */
-internal fun imageModel(reference: String): Any =
-    if (echoImageId.matches(reference)) EchoImage(reference) else mediaUrl(reference)

@@ -4,7 +4,7 @@ Echo Mobile is the Kotlin and Jetpack Compose Android client. It installs alongs
 
 Build with JDK 21 and Android SDK Platform 37. From the repository root, run `.\android\gradlew.bat -p echo-mobile :app:assembleDebug` on Windows or `bash android/gradlew -p echo-mobile :app:assembleDebug` on Linux and macOS. The debug APK is at `echo-mobile/app/build/outputs/apk/debug/app-debug.apk`.
 
-For the APK to give people, run `:app:assembleRelease` instead. It is minified to about 2.4 MB, against about 16 MB for the debug build, and starts much faster. It is signed when `~/.interpoll-signing/keystore.properties` exists (the same key as the Capacitor app) and unsigned otherwise. Raise `versionCode` in `app/build.gradle.kts` for every release. A debug install has to be removed before a release build can be installed, because their signatures differ.
+For the APK to give people, run `:app:assembleRelease` instead. It is minified to about 2.3 MB, against about 16 MB for the debug build. It is signed when `~/.interpoll-signing/keystore.properties` exists (the same key as the Capacitor app) and unsigned otherwise. Raise `versionCode` in `app/build.gradle.kts` for every release. A debug install has to be removed before a release build can be installed, because their signatures differ.
 
 Run `:app:testDebugUnitTest` and `:app:lintRelease` before pushing. `Pseudonym.kt` is a port of `src/utils/pseudonym.ts`; change both together.
 

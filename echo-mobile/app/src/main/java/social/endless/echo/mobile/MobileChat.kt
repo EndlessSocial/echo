@@ -259,9 +259,7 @@ internal fun MobileMessages(
                                 fontWeight = FontWeight.Bold, maxLines = 1, overflow = TextOverflow.Ellipsis)
                             if (contact.updatedAt > 0) {
                                 Text(
-                                    android.text.format.DateUtils.getRelativeTimeSpanString(
-                                        contact.updatedAt, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
-                                    ).toString(),
+                                    ageLabel(contact.updatedAt),
                                     color = colors.onSurfaceVariant, style = MaterialTheme.typography.labelSmall,
                                 )
                             }

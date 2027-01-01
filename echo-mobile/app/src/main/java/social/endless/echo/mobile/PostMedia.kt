@@ -50,7 +50,7 @@ internal fun PostMedia(entry: FeedEntry, openWeb: () -> Unit) {
             TextButton(onClick = openWeb) { Text("Open media on Echo") }
         } else {
             key(attempt) { AsyncImage(
-                model = imageModel(currentImage),
+                model = EchoImage(currentImage),
                 contentDescription = "Post image ${imageIndex + 1} of ${images.size}",
                 contentScale = ContentScale.Fit,
                 modifier = Modifier.fillMaxWidth().heightIn(min = 100.dp, max = 420.dp),
@@ -144,7 +144,7 @@ internal fun PostMediaPreview(entry: FeedEntry, playLabel: String = "Open video 
         var failed by remember(poster) { mutableStateOf(false) }
         if (loadPoster && !failed) {
             AsyncImage(
-                model = imageModel(poster),
+                model = EchoImage(poster),
                 contentDescription = if (video) null else "Post photo",
                 contentScale = ContentScale.Crop,
                 modifier = Modifier.matchParentSize(),

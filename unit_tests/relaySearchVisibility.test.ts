@@ -24,8 +24,12 @@ it('indexes public records but not private or encrypted ones', async () => {
   const read = () => recordForIndexing('post', { id: 'post-1' }, { retryMs: [0] });
   stored({});
   expect(await read()).toMatchObject({ id: 'post-1', title: 'T', communitySlug: 'c' });
-  stored({ isPrivate: true });
-  expect(await read()).toBeNull();
-  stored({ isEncrypted: true });
-  expect(await read()).toBeNull();
+  for (const flag of [true, 'true', 1]) {
+    stored({ isPrivate: flag });
+    expect(await read()).toBeNull();
+    stored({ isEncrypted: flag });
+    expect(await read()).toBeNull();
+  }
+  stored({ isPrivate: false, isEncrypted: 'false' });
+  expect(await read()).not.toBeNull();
 });

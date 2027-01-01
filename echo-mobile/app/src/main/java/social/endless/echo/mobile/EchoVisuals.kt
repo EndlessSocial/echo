@@ -75,6 +75,13 @@ internal fun EchoNotice(text: String, action: String? = null, onAction: () -> Un
 internal fun plural(count: Long, noun: String): String =
     java.text.NumberFormat.getIntegerInstance().format(count) + " " + noun + if (count == 1L) "" else "s"
 
+internal fun ageLabel(time: Long, now: Long = System.currentTimeMillis()): String =
+    // Clocks differ between devices, so a new post can look slightly as if from the future.
+    if (time > now - 60_000) "Just now"
+    else android.text.format.DateUtils.getRelativeTimeSpanString(
+        time, now, android.text.format.DateUtils.MINUTE_IN_MILLIS,
+    ).toString()
+
 internal fun remainingLabel(millis: Long): String {
     val minutes = millis / 60_000
     return when {

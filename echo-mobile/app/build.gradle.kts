@@ -65,7 +65,6 @@ android {
 dependencies {
     implementation("androidx.browser:browser:1.10.0")
     implementation("io.coil-kt.coil3:coil-compose:3.3.0")
-    implementation("io.coil-kt.coil3:coil-network-okhttp:3.3.0")
     implementation("androidx.media3:media3-exoplayer:1.9.2")
     implementation("androidx.media3:media3-ui:1.9.2")
     implementation(platform("androidx.compose:compose-bom:2026.02.00"))

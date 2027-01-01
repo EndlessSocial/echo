@@ -66,6 +66,7 @@ import androidx.compose.ui.text.TextLinkStyles
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.input.ImeAction
 import androidx.compose.ui.text.withLink
+import androidx.lifecycle.compose.LifecycleResumeEffect
 import coil3.SingletonImageLoader
 import kotlinx.coroutines.launch
 import kotlin.math.roundToInt
@@ -230,6 +231,8 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     var query by rememberSaveable { mutableStateOf("") }
     var selectedKey by rememberSaveable { mutableStateOf<String?>(null) }
     var selected by remember { mutableStateOf<FeedEntry?>(null) }
+    // Enough to fetch the open item again if Android ends the process: key, space and time.
+    var selectedOrigin by rememberSaveable { mutableStateOf<String?>(null) }
     val liveDetail = (state.entries.asSequence() + feed.spaceFeed.entries.asSequence())
         .firstOrNull { it.key == selectedKey }
     val detail = feed.opened?.takeIf { it.key == selectedKey } ?: liveDetail
@@ -296,6 +299,7 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
     fun select(entry: FeedEntry) {
         selected = entry
         selectedKey = entry.key
+        selectedOrigin = entry.communityId?.let { entry.createdAt.toString() + " " + it }
         // Search results and old saved items lack current options, media and results.
         val current = state.entries.any { it.key == entry.key } || feed.spaceFeed.entries.any { it.key == entry.key }
         if (!current || state.cached) feed.refreshEntry(entry)
@@ -321,6 +325,16 @@ private fun EchoFeed(feed: FeedViewModel, account: MobileAccountViewModel, appea
             else -> false
         }
     BackHandler(enabled = canGoBack || tab != EchoTab.Feed, onBack = ::navigateBack)
+    LaunchedEffect(Unit) {
+        val key = selectedKey
+        val origin = selectedOrigin?.split(' ', limit = 2)
+        if (key != null && selected == null && origin?.size == 2) feed.reopen(key, origin[1], origin[0].toLongOrNull() ?: 0)
+    }
+    LifecycleResumeEffect(Unit) {
+        // Only when the reader is at the top: a refresh replaces the list they are looking at.
+        if (feedScroll.firstVisibleItemIndex == 0 && selectedKey == null) feed.refreshIfStale()
+        onPauseOrDispose { }
+    }
     LaunchedEffect(screen) { if (screen == EchoScreen.Drafts) feed.loadSpaces() }
     LaunchedEffect(tab) {
         if (tab == EchoTab.Spaces || tab == EchoTab.Orbit) feed.loadSpaces()
@@ -932,9 +946,7 @@ private fun FeedCard(
                     Text(entry.author.ifBlank { "Anonymous" }, color = colors.onSurface,
                         style = MaterialTheme.typography.labelLarge, fontWeight = FontWeight.Bold,
                         maxLines = 1, overflow = TextOverflow.Ellipsis)
-                    val age = if (entry.createdAt <= 0) null else android.text.format.DateUtils.getRelativeTimeSpanString(
-                        entry.createdAt, System.currentTimeMillis(), android.text.format.DateUtils.MINUTE_IN_MILLIS,
-                    ).toString()
+                    val age = if (entry.createdAt <= 0) null else ageLabel(entry.createdAt)
                     val subtitle = listOfNotNull(spaceName, age).joinToString(" · ")
                     if (subtitle.isNotEmpty()) Text(subtitle, color = colors.onSurfaceVariant,
                         style = MaterialTheme.typography.labelSmall, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -1,6 +1,7 @@
 package social.endless.echo.mobile
 
 import android.app.Application
+import android.os.SystemClock
 import android.util.AtomicFile
 import androidx.compose.runtime.derivedStateOf
 import androidx.compose.runtime.getValue
@@ -126,12 +127,19 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         }
     }
 
+    private var refreshedAt = 0L
+
+    fun refreshIfStale() {
+        if (refreshedAt > 0 && SystemClock.elapsedRealtime() - refreshedAt > 10 * 60_000L) load()
+    }
+
     fun load(older: Boolean = false) {
         if (state.loading) return
         val previous = state
         val before = if (older) previous.olderThan ?: return else null
         retryOlder = older
         state = previous.copy(loading = true, failed = false)
+        if (!older) refreshedAt = SystemClock.elapsedRealtime()
         viewModelScope.launch {
             try {
                 state = withContext(Dispatchers.IO) {
@@ -307,6 +315,16 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
         private set
     private var openRequest: Job? = null
 
+    fun reopen(key: String, space: String, createdAt: Long) {
+        if (opened?.key == key || opening) return
+        refreshEntry(
+            FeedEntry(
+                key = key, id = key.substringAfter(':'), kind = key.substringBefore(':'), title = "", body = "",
+                author = "", options = emptyList(), communityId = space, createdAt = createdAt, partial = true,
+            )
+        )
+    }
+
     fun refreshEntry(entry: FeedEntry) {
         openRequest?.cancel()
         opened = null
@@ -316,7 +334,10 @@ internal class FeedViewModel(application: Application) : AndroidViewModel(applic
             try {
                 val current = withContext(Dispatchers.IO) { fetchEntry(entry) }
                 opened = current
-                if (current == null) unlisted = entry.key
+                if (current == null) {
+                    unlisted = entry.key
+                    search = search.copy(results = search.results.filterNot { it.key == entry.key })
+                }
             } catch (cancelled: CancellationException) {
                 throw cancelled
             } catch (_: Exception) {
