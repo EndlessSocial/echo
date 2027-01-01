@@ -266,7 +266,7 @@ private fun EchoFeed(
                 TextButton(onClick = {
                     val heading = title.ifBlank { sharedText.take(200) }
                     val body = sharedText.takeIf { it != heading }.orEmpty()
-                    draftStore.edit().putString("question", heading).putString("description", body)
+                    draftStore.edit().putString("question", services.local.seal(heading)).putString("description", services.local.seal(body))
                         .remove("options").apply()
                     draftRevision++
                     sharedTitle = null

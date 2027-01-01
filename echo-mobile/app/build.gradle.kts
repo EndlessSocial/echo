@@ -20,8 +20,8 @@ android {
         applicationId = "social.endless.echo.mobile"
         minSdk = 26
         targetSdk = 37
-        versionCode = 6
-        versionName = "1.1.1"
+        versionCode = 7
+        versionName = "1.1.2"
         // 32-bit x86 phones no longer exist. x86_64 stays for emulators and Chromebooks.
         ndk.abiFilters += listOf("arm64-v8a", "armeabi-v7a", "x86_64")
         // Tests can point a debug build at relays on the developer's computer. See README.md.

@@ -265,7 +265,7 @@ internal fun ActivityScreen(onOpen: (Job) -> Unit, modifier: Modifier = Modifier
         items(jobs.sortedByDescending(Job::createdAt), key = Job::id) { job ->
             EchoPanel(Modifier.fillMaxWidth()) {
                 Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(jobTitle(job), style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
+                    Text(if (job.account == services.accountId) jobTitle(job) else "Something from another account", style = MaterialTheme.typography.titleSmall, maxLines = 2, overflow = TextOverflow.Ellipsis)
                     Text(ageLabel(job.createdAt) + if (job.state == social.endless.echo.mobile.core.JobState.Sent) " · sent" else "",
                         color = MaterialTheme.colorScheme.onSurfaceVariant, style = MaterialTheme.typography.labelSmall)
                     if (job.account == services.accountId) JobStatus(job, services::retry) { services.outbox.discard(it.id) }
@@ -273,7 +273,7 @@ internal fun ActivityScreen(onOpen: (Job) -> Unit, modifier: Modifier = Modifier
                         Text("Belongs to another account.", Modifier.weight(1f), style = MaterialTheme.typography.labelSmall)
                         TextButton(onClick = { services.outbox.discard(job.id) }) { Text("Discard") }
                     }
-                    if (job.state == social.endless.echo.mobile.core.JobState.Sent && job.kind in listOf("post", "poll", "comment", "vote")) {
+                    if (job.account == services.accountId && job.state == social.endless.echo.mobile.core.JobState.Sent && job.kind in listOf("post", "poll", "comment", "vote")) {
                         TextButton(onClick = { onOpen(job) }) { Text("Open") }
                     }
                 }

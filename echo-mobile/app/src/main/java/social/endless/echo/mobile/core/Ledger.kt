@@ -5,24 +5,68 @@ import java.io.FileOutputStream
 import java.io.IOException
 import java.nio.file.Files
 import java.nio.file.StandardCopyOption
+import java.security.GeneralSecurityException
+import java.util.Base64
+import javax.crypto.Cipher
+import javax.crypto.spec.GCMParameterSpec
+import javax.crypto.spec.SecretKeySpec
 
 /** A small JSON document replaced as a whole, so a crash leaves either the old or the new copy. */
-internal class JsonFile(private val file: File) {
+/** Protects what is kept on this phone with a key that the caller keeps safe. */
+internal class LocalCipher(key: ByteArray) {
+    private val key = SecretKeySpec(key, "AES")
+
+    fun seal(text: String): String {
+        val iv = randomBytes(12)
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.ENCRYPT_MODE, key, GCMParameterSpec(128, iv))
+        return PREFIX + (iv + cipher.doFinal(text.toByteArray(Charsets.UTF_8))).base64()
+    }
+
+    /** Text from before 1.1.2 was stored readable and comes back as it is. Null when it cannot be opened. */
+    fun open(stored: String): String? = if (!isSealed(stored)) stored else try {
+        val bytes = Base64.getDecoder().decode(stored.removePrefix(PREFIX))
+        val cipher = Cipher.getInstance("AES/GCM/NoPadding")
+        cipher.init(Cipher.DECRYPT_MODE, key, GCMParameterSpec(128, bytes, 0, 12))
+        String(cipher.doFinal(bytes, 12, bytes.size - 12), Charsets.UTF_8)
+    } catch (_: GeneralSecurityException) {
+        null
+    } catch (_: IllegalArgumentException) {
+        null
+    }
+
+    fun isSealed(stored: String) = stored.startsWith(PREFIX)
+
+    private companion object { const val PREFIX = "echo-sealed-1:" }
+}
+
+internal class JsonFile(private val file: File, private val cipher: LocalCipher? = null) {
     fun read(): Map<String, Any?>? = try {
-        if (file.exists()) Js.parseObject(file.readText()) else null
+        if (file.exists()) {
+            val stored = file.readText()
+            val text = if (cipher == null) stored else cipher.open(stored)
+            if (text == null) keepDamaged() else Js.parseObject(text).also { value ->
+                if (cipher?.isSealed(stored) == false) write(value)
+            }
+        } else null
     } catch (_: IOException) {
         null
     } catch (_: Js.ParseException) {
-        // Keep what is there for recovery instead of overwriting it with an empty document.
+        keepDamaged()
+    }
+
+    /** Keeps what is there for recovery instead of overwriting it with an empty document. */
+    private fun keepDamaged(): Map<String, Any?>? {
         file.copyTo(File(file.path + ".damaged"), overwrite = true)
-        null
+        return null
     }
 
     fun write(value: Map<String, Any?>) {
         file.parentFile?.mkdirs()
         val next = File(file.path + ".new")
         FileOutputStream(next).use { out ->
-            out.write(Js.stringify(value).toByteArray(Charsets.UTF_8))
+            val text = Js.stringify(value)
+            out.write((cipher?.seal(text) ?: text).toByteArray(Charsets.UTF_8))
             out.fd.sync()
         }
         Files.move(next.toPath(), file.toPath(), StandardCopyOption.REPLACE_EXISTING, StandardCopyOption.ATOMIC_MOVE)

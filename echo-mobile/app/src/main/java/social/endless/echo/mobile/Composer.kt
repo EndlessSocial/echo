@@ -142,14 +142,14 @@ internal fun Composer(
     val pollStore = remember(context) { context.getSharedPreferences("poll-draft", 0) }
     val postStore = remember(context) { context.getSharedPreferences("post-draft", 0) }
     var poll by rememberSaveable { mutableStateOf(postStore.getBoolean("poll-selected", true)) }
-    var question by rememberSaveable { mutableStateOf(pollStore.getString("question", "").orEmpty()) }
-    var description by rememberSaveable { mutableStateOf(pollStore.getString("description", "").orEmpty()) }
-    var options by remember { mutableStateOf(readOptions(pollStore.getString("options", null))) }
+    var question by rememberSaveable { mutableStateOf(pollStore.getString("question", "").orEmpty().let(services.local::open).orEmpty()) }
+    var description by rememberSaveable { mutableStateOf(pollStore.getString("description", "").orEmpty().let(services.local::open).orEmpty()) }
+    var options by remember { mutableStateOf(readOptions(pollStore.getString("options", null)?.let(services.local::open))) }
     var duration by rememberSaveable { mutableStateOf(pollStore.getLong("duration", 7 * 86_400_000L)) }
     var multiple by rememberSaveable { mutableStateOf(pollStore.getBoolean("multiple", false)) }
     var resultsFirst by rememberSaveable { mutableStateOf(pollStore.getBoolean("results-first", false)) }
-    var title by rememberSaveable { mutableStateOf(postStore.getString("title", "").orEmpty()) }
-    var body by rememberSaveable { mutableStateOf(postStore.getString("body", "").orEmpty()) }
+    var title by rememberSaveable { mutableStateOf(postStore.getString("title", "").orEmpty().let(services.local::open).orEmpty()) }
+    var body by rememberSaveable { mutableStateOf(postStore.getString("body", "").orEmpty().let(services.local::open).orEmpty()) }
     var tags by rememberSaveable { mutableStateOf(postStore.getString("tags", "").orEmpty()) }
     var photos by remember { mutableStateOf(postStore.getString("photos", "").orEmpty().split(',').filter { it.isNotEmpty() && File(services.photos, it).exists() }) }
     var spaceId by rememberSaveable { mutableStateOf(postStore.getString("space", "").orEmpty()) }
@@ -165,7 +165,7 @@ internal fun Composer(
 
     fun saveOptions(changes: List<String>) {
         options = changes
-        pollStore.edit().putString("options", JSONArray(changes).toString()).apply()
+        pollStore.edit().putString("options", services.local.seal(JSONArray(changes).toString())).apply()
     }
 
     fun addPhotos(sources: List<Uri>) {
@@ -263,13 +263,13 @@ internal fun Composer(
             item {
                 OutlinedTextField(question, {
                     question = it.take(200)
-                    pollStore.edit().putString("question", question).apply()
+                    pollStore.edit().putString("question", services.local.seal(question)).apply()
                 }, Modifier.fillMaxWidth(), label = { Text("Question") }, keyboardOptions = sentences)
             }
             item {
                 OutlinedTextField(description, {
                     description = it.take(500)
-                    pollStore.edit().putString("description", description).apply()
+                    pollStore.edit().putString("description", services.local.seal(description)).apply()
                 }, Modifier.fillMaxWidth(), label = { Text("Description (optional)") }, minLines = 2, keyboardOptions = sentences)
             }
             items(options.size) { index ->
@@ -309,13 +309,13 @@ internal fun Composer(
             item {
                 OutlinedTextField(title, {
                     title = it.take(300)
-                    postStore.edit().putString("title", title).apply()
+                    postStore.edit().putString("title", services.local.seal(title)).apply()
                 }, Modifier.fillMaxWidth(), label = { Text("Title") }, keyboardOptions = sentences)
             }
             item {
                 OutlinedTextField(body, {
                     body = it.take(10_000)
-                    postStore.edit().putString("body", body).apply()
+                    postStore.edit().putString("body", services.local.seal(body)).apply()
                 }, Modifier.fillMaxWidth(), label = { Text("Text (optional)") }, minLines = 5, keyboardOptions = sentences)
             }
             item {

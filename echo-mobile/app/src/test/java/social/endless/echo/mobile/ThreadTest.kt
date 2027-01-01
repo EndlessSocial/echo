@@ -5,10 +5,15 @@ import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
 import org.junit.Assert.assertTrue
 import org.junit.Test
+import social.endless.echo.mobile.core.AccountKey
 import social.endless.echo.mobile.core.Attachment
+import social.endless.echo.mobile.core.CommentFields
 import social.endless.echo.mobile.core.Job
 import social.endless.echo.mobile.core.JobState
+import social.endless.echo.mobile.core.JsonFile
+import social.endless.echo.mobile.core.LocalCipher
 import social.endless.echo.mobile.core.Receipt
+import social.endless.echo.mobile.core.RecordSigner
 
 class ThreadTest {
     private fun comment(id: String, at: Long, parent: String? = null, deleted: Boolean = false) =
@@ -36,6 +41,36 @@ class ThreadTest {
         assertNull(readComment(fields + ("isEncrypted" to true), "post-1"))
         val key = "a".repeat(64)
         assertNull(readComment(fields + mapOf("authorId" to key, "authorPubkey" to key, "contentSignature" to "0".repeat(128)), "post-1"))
+    }
+
+    @Test fun onlyTheAuthorCanDelete() {
+        val key = AccountKey.generate()
+        val signer = RecordSigner(key)
+        val record = signer.comment("comment_5_a", "post-1", "c-a", "Hi", null, "n", false, 5)
+        val original = CommentFields(record.id, "post-1", "c-a", key.publicKey, "n", false, "Hi", null, 5, 1)
+        val gone: Map<String, Any?> = signer.deletedComment(original, 9).fields
+        assertTrue(readComment(gone, "post-1")!!.deleted)
+        assertNull(readComment(record.fields + ("deleted" to true) + ("editSignature" to "0".repeat(128)), "post-1"))
+        assertNull(readComment(gone + ("id" to "comment_6_b"), "post-1"))
+        assertNull(readComment(gone + ("authorId" to "0".repeat(64)), "post-1"))
+        // An edit is signed the same way but is no deletion.
+        assertNull(readComment(signer.editedComment(original, "Ho", 9).fields + ("deleted" to true), "post-1"))
+    }
+
+    @Test fun storedFilesAreSealedAndOldOnesConverted() {
+        val file = java.io.File.createTempFile("echo", ".json")
+        try {
+            JsonFile(file).write(mapOf("title" to "secret plan"))
+            assertTrue("secret plan" in file.readText())
+            val cipher = LocalCipher(ByteArray(32) { 1 })
+            assertEquals("secret plan", JsonFile(file, cipher).read()!!["title"])
+            assertFalse("secret plan" in file.readText())
+            assertEquals("secret plan", JsonFile(file, cipher).read()!!["title"])
+            assertNull(JsonFile(file, LocalCipher(ByteArray(32) { 2 })).read())
+            assertTrue(java.io.File(file.path + ".damaged").delete())
+        } finally {
+            file.delete()
+        }
     }
 
     private val poll = FeedEntry("poll:p", "p", "poll", "Q", "", "Ann", listOf("Red", "Blue"), optionIds = listOf("r", "b"),

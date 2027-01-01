@@ -356,6 +356,8 @@ private data class Ratchet(
         val slot = envelope.dh + ":" + envelope.n
         skipped[slot]?.let { (key, _) -> return open(key, envelope, senderIdentity) to copy(skipped = skipped - slot) }
         if ((envelope.dh == theirs && envelope.n < received) || envelope.dh in closed) throw RejectedMessage("Message was already used")
+        // Whoever wrote first has no receiving chain until the answer brings a new key. The old key cannot start one.
+        if (envelope.dh == theirs && receiveChain.isEmpty()) throw RejectedMessage("Unexpected ratchet key")
         var state = tidy()
         if (envelope.dh != theirs) {
             if (state.receiveChain.isNotEmpty()) state = state.skipTo(envelope.pn)

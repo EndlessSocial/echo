@@ -105,6 +105,14 @@ internal class Outbox(
         }
     }
 
+    /** Drops what was written in a private space this person left. Votes hold no text and still get sent. */
+    fun forget(space: String) {
+        val gone = jobs.value.filter { it.input.text("communityId") == space && it.kind != "vote" && it.state != JobState.Sending }
+        gone.flatMap(::photoNames).forEach { File(photos, it).delete() }
+        val ids = gone.mapTo(HashSet(), Job::id)
+        if (ids.isNotEmpty()) update { list -> list.filterNot { it.id in ids } }
+    }
+
     /** True while something still has to be sent. */
     val unfinished: Boolean get() {
         val account = signer()?.accountId

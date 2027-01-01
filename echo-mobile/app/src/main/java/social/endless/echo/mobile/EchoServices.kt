@@ -40,6 +40,7 @@ import social.endless.echo.mobile.core.EncryptedStore
 import social.endless.echo.mobile.core.Job
 import social.endless.echo.mobile.core.JobState
 import social.endless.echo.mobile.core.JsonFile
+import social.endless.echo.mobile.core.LocalCipher
 import social.endless.echo.mobile.core.Ledger
 import social.endless.echo.mobile.core.Messenger
 import social.endless.echo.mobile.core.Outbox
@@ -167,9 +168,20 @@ internal class EchoServices(private val app: Application) {
         return SpaceVault({ file?.read() }) { checkNotNull(file).write(it) }
     }
 
-    val ledger = Ledger(JsonFile(File(private, "votes-v1.json")))
-    val outbox = Outbox(relays, ledger, JsonFile(File(private, "outbox-v1.json")), photos, deviceId, ::signer, spaceKey = { vaultState.value.key(it) })
-    val watch = ReplyWatch(app, this, JsonFile(File(private, "watch-v1.json")))
+    /** For drafts, unsent items, receipts and watched threads, which can hold text from private spaces. */
+    val local: LocalCipher = SealedFile(app, "local-key-v1.json", "echo-mobile-local-v1").let { sealed ->
+        val key = try {
+            sealed.read()
+        } catch (_: Exception) {
+            // The Keystore lost its key, and with it the account. Files of the old key are kept as ".damaged".
+            null
+        }
+        LocalCipher(key ?: randomBytes(32).also(sealed::write))
+    }
+
+    val ledger = Ledger(JsonFile(File(private, "votes-v1.json"), local))
+    val outbox = Outbox(relays, ledger, JsonFile(File(private, "outbox-v1.json"), local), photos, deviceId, ::signer, spaceKey = { vaultState.value.key(it) })
+    val watch = ReplyWatch(app, this, JsonFile(File(private, "watch-v1.json"), local))
 
     private val profileFile = JsonFile(File(private, "profile-v1.json"))
     private val profileState = MutableStateFlow(profileFile.read()?.takeIf { it["account"] == accountId }?.let {
@@ -371,6 +383,13 @@ internal class EchoServices(private val app: Application) {
     val receipts: StateFlow<List<Receipt>> = receiptState
 
     init {
+        // Drafts from before 1.1.2 were stored readable.
+        for ((name, keys) in listOf("poll-draft" to listOf("question", "description", "options"), "post-draft" to listOf("title", "body"))) {
+            val drafts = app.getSharedPreferences(name, 0)
+            keys.forEach { key ->
+                drafts.getString(key, null)?.takeIf { it.isNotEmpty() && !local.isSealed(it) }?.let { drafts.edit().putString(key, local.seal(it)).apply() }
+            }
+        }
         scope.launch {
             var knownSpaces: Set<String>? = null
             outbox.state.collect { jobs ->
@@ -572,6 +591,8 @@ internal class EchoServices(private val app: Application) {
 
     fun leavePrivateSpace(id: String) {
         vaultState.value.remove(id)
+        outbox.forget(id)
+        watch.forget(id)
         app.getSharedPreferences("post-draft", 0).let { if (it.getString("space", "") == id) it.edit().remove("space").remove("space-name").apply() }
     }
 

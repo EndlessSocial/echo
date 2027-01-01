@@ -143,6 +143,12 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
         if (changed) save()
     }
 
+    /** Forgets the threads of a private space this person left. */
+    @Synchronized
+    fun forget(space: String) {
+        if (threads.values.removeAll { it.space == space }) save()
+    }
+
     private fun save() {
         while (threads.size > 60) threads.remove(threads.keys.first())
         file.write(mapOf("threads" to threads.values.map {
@@ -169,7 +175,7 @@ internal class ReplyWatch(private val app: Application, private val services: Ec
                 val hidden = preferences.getStringSet("hidden-people", emptySet()).orEmpty()
                 for (entry in fresh.takeLast(5)) {
                     val comment = services.relays.node("$NAMESPACE/comments/" + entry.text("commentId"))
-                        ?.let { readComment(it, thread.id, thread.space, services.vault.value::key) } ?: continue
+                        ?.takeIf { it.text("id") == entry.text("commentId") }?.let { readComment(it, thread.id, thread.space, services.vault.value::key) } ?: continue
                     // In a private space only what its members encrypted counts.
                     if (services.vault.value.isPrivate(thread.space) && !comment.sealed) continue
                     if (comment.authorId == me || comment.authorId in hidden || comment.deleted ||

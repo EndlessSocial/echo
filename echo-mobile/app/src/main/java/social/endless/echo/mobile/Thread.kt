@@ -62,6 +62,7 @@ import social.endless.echo.mobile.core.SpaceCrypto
 import social.endless.echo.mobile.core.asFields
 import social.endless.echo.mobile.core.commentIndexSoul
 import social.endless.echo.mobile.core.commentSignature
+import social.endless.echo.mobile.core.deletionSignature
 import social.endless.echo.mobile.core.long
 import social.endless.echo.mobile.core.text
 
@@ -112,7 +113,7 @@ internal fun readComment(stored: Map<String, Any?>, threadId: String, space: Str
     val deleted = fields["deleted"] == true
     val content = fields.text("content")
     if (content.isBlank() && !deleted) return null
-    val signature = if (deleted) SignatureState.Verified else commentSignature(fields)
+    val signature = if (deleted) deletionSignature(stored) else commentSignature(fields)
     // Text that does not match its signature was changed by somebody other than its author.
     if (signature == SignatureState.Invalid) return null
     val authorId = fields.text("authorId")
@@ -186,7 +187,8 @@ internal class ThreadViewModel(application: Application) : AndroidViewModel(appl
         index.take(MAX_COMMENTS).map { entry ->
             async {
                 slots.withPermit { services.relays.node("$NAMESPACE/comments/" + entry.text("commentId")) }
-                    ?.let { readComment(it, id, space, services.vault.value::key) }
+                    // A relay must not pass one comment off as another.
+                    ?.takeIf { it.text("id") == entry.text("commentId") }?.let { readComment(it, id, space, services.vault.value::key) }
             }
         }.awaitAll().filterNotNull()
     }

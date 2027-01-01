@@ -118,6 +118,17 @@ class RatchetTest {
         refuses<RejectedMessage> { Bundle.verify(mixed, ann.id) }
     }
 
+    /** Used to end the app, again on every start, because the relay keeps a message until it is taken. */
+    @Test
+    fun anAnswerWithTheFirstKeyIsRefused() {
+        val ann = Person()
+        val bob = Person()
+        bob.with(ann.id).decrypt(wire(ann.with(bob.id).encrypt("hello", bob.own.bundle)))
+        val answer = wire(bob.with(ann.id).encrypt("hi", null))
+        for (n in listOf(0L, 3L)) refuses<RejectedMessage> { ann.with(bob.id).decrypt(answer.copy(dh = bob.own.bundle.prekey, n = n)) }
+        assertEquals("hi", ann.with(bob.id).decrypt(answer))
+    }
+
     @Test
     fun aNewDeviceNeedsApproval() {
         val ann = Person()

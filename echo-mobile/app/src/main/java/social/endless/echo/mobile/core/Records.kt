@@ -375,6 +375,23 @@ internal fun verifiedProfile(fields: Map<String, Any?>?, account: String): Map<S
 
 internal enum class SignatureState { Verified, Invalid, Unsigned }
 
+/** Whether the author deleted this comment. [stored] is the node as the relay holds it: commentEdit.js. */
+internal fun deletionSignature(stored: Map<String, Any?>): SignatureState {
+    val signature = stored.text("editSignature")
+    // Deletions from before edit signatures replaced the text and signed that.
+    if (signature.isEmpty()) return commentSignature(stored)
+    val publicKey = stored.text("authorPubkey")
+    val named = stored.text("authorId")
+    if (isAccountId(named.lowercase()) && !named.equals(publicKey, ignoreCase = true)) return SignatureState.Invalid
+    val signed = Js.canonical(mapOf(
+        "purpose" to "interpoll/comment-edit/v1", "id" to stored.text("id"), "editedAt" to stored.long("editedAt"),
+        "content" to stored.text("content"), "deleted" to true, "isEncrypted" to (stored["isEncrypted"] == true),
+        "encryptedContent" to stored.text("encryptedContent"), "authTag" to stored.text("authTag"),
+        "contentSignature" to stored.text("contentSignature"),
+    ))
+    return if (verifyText(signed, signature, publicKey)) SignatureState.Verified else SignatureState.Invalid
+}
+
 /** Verified means: unchanged, and signed by the key that is named as the author. */
 internal fun commentSignature(fields: Map<String, Any?>): SignatureState {
     val publicKey = fields.text("authorPubkey")

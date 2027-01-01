@@ -286,6 +286,10 @@ internal class Messenger(
             // Not stored, so the keys must not move on either.
             talk.state = before
             throw error
+        } catch (_: RuntimeException) {
+            // The relay delivers a message until it is taken, so one that breaks the app would do so on every start.
+            talk.state = before
+            return null
         }
     }
 
