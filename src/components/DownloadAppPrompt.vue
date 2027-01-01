@@ -59,7 +59,7 @@ const installEvent = ref<InstallPromptEvent | null>(null);
 let timer: number | undefined;
 
 const androidUrl = import.meta.env.VITE_ANDROID_APK_URL
-  || '/downloads/InterPoll-Android.apk';
+  || '/downloads/Echo-Android.apk?v=1.1.1';
 const iosUrl = import.meta.env.VITE_IOS_DOWNLOAD_URL || '';
 const desktopUrl = import.meta.env.VITE_DESKTOP_DOWNLOAD_URL || '';
 
@@ -72,11 +72,11 @@ function platformOffer(): DownloadOffer | null {
   const ua = navigator.userAgent;
   if (/Android/i.test(ua)) {
     return {
-      title: 'Get Echo for Android',
-      body: 'Use the mobile app for a focused, full-screen experience and notifications.',
+      title: 'Echo for Android (under development)',
+      body: 'Version 1.1.1 adds posting, encrypted chats, private spaces and calls. Early preview: expect bugs. If you have 0.1.0, uninstall it first.',
       cta: 'Download APK',
       url: androidUrl,
-      downloadName: 'InterPoll-Android.apk',
+      downloadName: 'Echo-Android.apk',
     };
   }
   if (/iPhone|iPad|iPod/i.test(ua)) {
