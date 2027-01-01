@@ -31,6 +31,7 @@ const entry = `
   export { verifyAuthenticatedBundle } from './src/services/dmIdentity.ts';
   export { envelopeDigest } from './src/services/dmDelivery.ts';
   export { KeyService } from './src/services/keyService.ts';
+  export { EncryptionService } from './src/services/encryptionService.ts';
   export { GroupSecurity, sealTo, openSeal, joinContext, epochHash } from './src/services/groupSecurity.ts';`;
 const { outputFiles } = await build({
   stdin: { contents: entry, resolveDir: root, loader: 'ts' }, bundle: true, write: false, format: 'esm', platform: 'node',
@@ -58,7 +59,17 @@ const own = () => web.getOrCreateAuthenticatedIdentityBundle(me, privateKey);
 const sessions = new Map();
 const session = (peer) => sessions.get(peer) ?? sessions.set(peer, new web.SignalSession(me, peer)).get(peer);
 const group = async () => new web.GroupSecurity(await own());
+const spaceKey = (key) => web.EncryptionService.importKey(key);
 const commands = {
+  spacePassword: async ({ password, id }) => ({ key: await web.EncryptionService.exportKey(await web.EncryptionService.deriveKeyFromPassword(password, id + 'interpoll-v2')) }),
+  spaceOpen: async ({ key, sealed, tag, fields }) => {
+    const k = await spaceKey(key);
+    return { text: await web.EncryptionService.decrypt(sealed, k), valid: await web.EncryptionService.verifyAuthTag(k, tag, ...fields) };
+  },
+  spaceSeal: async ({ key, text, fields }) => {
+    const k = await spaceKey(key);
+    return { sealed: await web.EncryptionService.encrypt(text, k), tag: await web.EncryptionService.generateAuthTag(k, ...fields) };
+  },
   roomCreate: async ({ name, description }) => ({ epoch: await (await group()).create(name, description) }),
   roomAdopt: async ({ epoch }) => { const s = await (await group()).adopt(epoch); return { name: s.info.name, members: s.epoch.members.length }; },
   roomAdd: async ({ room, member }) => ({ epoch: await (await group()).change(room, { add: member }) }),

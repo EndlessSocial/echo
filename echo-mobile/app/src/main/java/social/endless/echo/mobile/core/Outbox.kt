@@ -46,6 +46,8 @@ internal class Outbox(
     private val deviceId: String,
     private val signer: () -> RecordSigner?,
     private val clock: () -> Long = System::currentTimeMillis,
+    /** The key of a private space this account belongs to. */
+    private val spaceKey: (String) -> ByteArray? = { null },
 ) {
     private val running = Mutex()
     private val jobs = MutableStateFlow(load())
@@ -151,6 +153,12 @@ internal class Outbox(
                 var current = job
                 val fresh = clock() - job.recordAt < STAMP_LIFETIME_MILLIS
                 // An earlier attempt may have arrived without this phone hearing about it.
+                val space = input.text("communityId")
+                if (job.kind != "space" && spaceKey(space) == null) {
+                    if (input["private"] == true || relays.node("$NAMESPACE/communities/$space")?.get("isEncrypted") == true) {
+                        throw RefusedException("This space is private and its key isn’t on this phone. Nothing was sent.")
+                    }
+                }
                 if (job.recordId.isNotEmpty() && relays.holds(compute { record(key, job) }.expected, attempts = 1)) return finish(key, job)
                 if (job.recordId.isEmpty() || !fresh) {
                     val now = clock()
@@ -167,7 +175,7 @@ internal class Outbox(
                     if (owner != null && owner.text("creatorPubkey") != key.accountId) throw RefusedException("A space with this name already exists.")
                 }
                 val record = compute { record(key, current) }
-                if (job.kind == "post") relays.put(photoGraphs(current))
+                if (job.kind == "post" && spaceKey(space) == null) relays.put(photoGraphs(current))
                 relays.put(record.puts)
                 if (!relays.holds(record.expected)) throw IOException("The relay did not store this yet")
                 finish(key, current)
@@ -176,7 +184,7 @@ internal class Outbox(
                 val stored = relays.node("$NAMESPACE/comments/${job.target}") ?: throw RefusedException("This comment no longer exists.")
                 // Everything signed again below comes from the relay, so it has to be this person's own words.
                 if (stored.text("id") != job.target || stored.text("authorPubkey") != key.accountId ||
-                    commentSignature(stored) != SignatureState.Verified) throw RefusedException("Only its author can change this comment.")
+                    stored["isEncrypted"] == true || commentSignature(stored) != SignatureState.Verified) throw RefusedException("Only its author can change this comment.")
                 val original = CommentFields(
                     job.target, stored.text("postId"), stored.text("communityId"), stored.text("authorId"),
                     stored.text("authorName"), stored["authorShowRealName"] == true, stored.text("content"),
@@ -215,32 +223,47 @@ internal class Outbox(
         val space = input.text("communityId")
         val publicName = input.text("publicName")
         val named = publicName.isNotEmpty()
-        return when (job.kind) {
+        val secret = if (job.kind == "space") null else spaceKey(space)
+        if (secret == null && input["private"] == true && job.kind != "space") throw RefusedException("The key for this space is gone. Nothing was sent.")
+        if (secret != null && job.kind == "post" && photoNames(job).isNotEmpty()) {
+            throw RefusedException("Photos can’t be encrypted yet, so they can’t be posted in a private space.")
+        }
+        val record = when (job.kind) {
             "post" -> key.post(
                 id, space, input.text("title"), input.text("content"), publicName.ifEmpty { generatePseudonym(id, key.accountId) }, named,
                 photoNames(job).indices.map { photoId(job, it) },
                 photoNames(job).firstOrNull()?.let { dataUrl(File(photos, it)) }, job.recordAt,
-                (input["tags"] as? List<*>).orEmpty().filterIsInstance<String>(),
+                if (secret != null) emptyList() else (input["tags"] as? List<*>).orEmpty().filterIsInstance<String>(),
             )
-            "poll" -> key.poll(
-                id,
-                PollDraft(
-                    space, input.text("question"), input.text("description"),
-                    (input["options"] as? List<*>).orEmpty().filterIsInstance<String>(),
-                    input.long("duration"), input["multiple"] == true, input["resultsFirst"] == true,
-                ),
-                publicName.ifEmpty { generatePseudonym(id, key.accountId) }, named, job.recordAt,
-            )
+            "poll" -> key.poll(id, draft(job), publicName.ifEmpty { generatePseudonym(id, key.accountId) }, named, job.recordAt)
             "comment" -> key.comment(
                 id, job.target, space, input.text("content"), input.text("parentId").ifEmpty { null },
                 // Inside one thread a person keeps one pseudonym, so it is derived from the thread.
                 publicName.ifEmpty { generatePseudonym(job.target, key.accountId) }, named, job.recordAt,
             )
-            else -> key.space(
+            else -> if (input["private"] == true) key.privateSpace(
+                input.text("name"), input.text("displayName"), input.text("description"),
+                (input["rules"] as? List<*>).orEmpty().filterIsInstance<String>(), input.text("category").ifEmpty { null },
+                checkNotNull(spaceKey("c-" + input.text("name"))) { "No space key" }, input["password"] == true, job.recordAt,
+            ) else key.space(
                 input.text("name"), input.text("displayName"), input.text("description"),
                 (input["rules"] as? List<*>).orEmpty().filterIsInstance<String>(), input.text("category").ifEmpty { null }, job.recordAt,
             )
         }
+        if (secret == null) return record
+        return when (job.kind) {
+            "post" -> SpaceCrypto.sealPost(record, secret)
+            "poll" -> SpaceCrypto.sealPoll(record, draft(job), record.fields["authorName"] as String, secret)
+            else -> SpaceCrypto.sealComment(record, secret)
+        }
+    }
+
+    private fun draft(job: Job) = job.input.let { input ->
+        PollDraft(
+            input.text("communityId"), input.text("question"), input.text("description"),
+            (input["options"] as? List<*>).orEmpty().filterIsInstance<String>(),
+            input.long("duration"), input["multiple"] == true, input["resultsFirst"] == true,
+        )
     }
 
     /** Small follow-ups that make the new item show up correctly. The item itself is already stored. */
@@ -332,7 +355,8 @@ internal class Outbox(
             })
         }
         val event = compute {
-            key.voteEvent(pollId, receipt.choice, receipt.optionIds.singleOrNull(), deviceId, job.input["work"] == true, clock())
+            val choice = if (poll["isEncrypted"] == true) SpaceCrypto.POLL_OPTION else receipt.choice
+            key.voteEvent(pollId, choice, receipt.optionIds.singleOrNull(), deviceId, job.input["work"] == true, clock())
         }
         // Other peers use this to audit the count. The vote itself is stored by now.
         try {

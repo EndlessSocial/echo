@@ -221,6 +221,26 @@ internal class RecordSigner(private val key: AccountKey) {
         return SignedRecord(id, fields, puts, mapOf(soul to mapOf("creatorPubkey" to accountId)))
     }
 
+    /** An encrypted space: `createPrivateCommunity` in communityService.ts. Only the ciphertext names it. */
+    fun privateSpace(
+        name: String, displayName: String, description: String, rules: List<String>, category: String?,
+        spaceKey: ByteArray, byPassword: Boolean, createdAt: Long,
+    ): SignedRecord {
+        val open = space(name, displayName, description, emptyList(), category, createdAt)
+        val fields = LinkedHashMap(open.fields)
+        fields["name"] = SpaceCrypto.SPACE_NAME
+        fields["displayName"] = SpaceCrypto.SPACE_NAME
+        fields["description"] = SpaceCrypto.SPACE_DESCRIPTION
+        fields["isPrivate"] = true
+        fields["isEncrypted"] = true
+        fields["encryptionHint"] = if (byPassword) "Password-protected" else "Invite-only"
+        fields["encryptedMeta"] = SpaceCrypto.encrypt(spaceKey, Js.stringify(linkedMapOf(
+            "name" to name, "displayName" to displayName, "description" to description, "rules" to rules,
+        )))
+        val soul = "$NAMESPACE/communities/${open.id}"
+        return SignedRecord(open.id, fields, listOf(graphOf(soul, fields)), mapOf(soul to mapOf("creatorPubkey" to accountId)))
+    }
+
     /** `signProfile` in userService.ts. */
     fun profile(fields: Map<String, Any>): SignedRecord {
         val canonical = Js.canonical(fields)
