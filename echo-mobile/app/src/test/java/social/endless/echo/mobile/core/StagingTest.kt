@@ -1,0 +1,167 @@
+package social.endless.echo.mobile.core
+
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.runBlocking
+import org.junit.Assert.assertEquals
+import org.junit.Assert.assertFalse
+import org.junit.Assert.assertNotNull
+import org.junit.Assert.assertNull
+import org.junit.Assert.assertTrue
+import org.junit.Assume.assumeTrue
+import org.junit.Before
+import org.junit.Rule
+import org.junit.Test
+import org.junit.rules.TemporaryFolder
+import java.io.File
+import java.io.IOException
+
+/**
+ * Real writes against a pair of relays running on this computer. Skipped unless
+ * ECHO_STAGE_API and ECHO_STAGE_GRAPH are set. See README.md. Never point these at public relays.
+ */
+class StagingTest {
+    @get:Rule val folder = TemporaryFolder()
+
+    private val api = System.getenv("ECHO_STAGE_API").orEmpty()
+    private val graph = System.getenv("ECHO_STAGE_GRAPH").orEmpty()
+    private val relays by lazy { Relays(RelayAddresses(api, graph)) }
+
+    @Before
+    fun onlyLocal() {
+        assumeTrue(api.startsWith("http://127.0.0.1:") && graph.startsWith("http://127.0.0.1:"))
+    }
+
+    private inner class Person(name: String, relays: Relays = this@StagingTest.relays) {
+        val dir: File = folder.newFolder(name)
+        val key = AccountKey.generate()
+        val signer = RecordSigner(key)
+        val ledger = Ledger(JsonFile(File(dir, "chain.json")))
+        val outbox = Outbox(relays, ledger, JsonFile(File(dir, "outbox.json")), dir, "device-" + randomId(), { signer })
+
+        suspend fun send(kind: String, input: Map<String, Any?>): Job {
+            val id = outbox.add(kind, input).id
+            repeat(8) {
+                outbox.run()
+                // Relays allow a few new items a minute from one address, and these tests need more.
+                if (outbox.unfinished) { delay(15_000); outbox.retry(id) }
+            }
+            return outbox.state.value.first { it.id == id }
+        }
+
+        suspend fun sent(kind: String, input: Map<String, Any?>): Job =
+            send(kind, input).also { assertEquals(it.error, JobState.Sent, it.state) }
+
+        fun vote(poll: String, space: String, index: Long): Map<String, Any?> {
+            val option = "$poll-option-$index"
+            ledger.vote(signer, poll, "Q", "Option $index", listOf(option), "d", "code", System.currentTimeMillis())
+            return mapOf("target" to poll, "communityId" to space, "optionIndexes" to listOf(index))
+        }
+    }
+
+    private suspend fun space(person: Person): String {
+        val name = "stage-" + randomId()
+        person.sent("space", mapOf("name" to name, "displayName" to "Stage $name", "description" to "Local", "rules" to listOf("Be kind")))
+        return "c-$name"
+    }
+
+    @Test
+    fun postWithPhotoReachesTheFeed() = runBlocking {
+        val ann = Person("ann")
+        val space = space(ann)
+        File(ann.dir, "a.jpg").writeBytes(ByteArray(900) { it.toByte() })
+        val job = ann.sent("post", mapOf("communityId" to space, "title" to "Hello / world", "content" to "Text \"q\" é 😀",
+            "photos" to listOf("a.jpg"), "tags" to listOf("one")))
+        assertFalse("sent photos are cleaned up", File(ann.dir, "a.jpg").exists())
+        val stored = relays.node("$NAMESPACE/posts/${job.recordId}")!!
+        assertEquals("Hello / world", stored["title"])
+        assertNotNull(relays.node("images/" + stored.text("imageIPFS")))
+        assertTrue(ids("/api/feed?limit=50&dataVersion=v5&communityIds=$space").contains(job.recordId))
+        // Somebody else cannot rewrite it.
+        val forged = Person("eve").signer.post(job.recordId, space, "Forged", "x", "n", false, emptyList(), null, System.currentTimeMillis())
+        runCatching { relays.put(forged.puts) }
+        delay(800)
+        assertEquals("Hello / world", relays.node("$NAMESPACE/posts/${job.recordId}")!!["title"])
+    }
+
+    @Test
+    fun votesAreCountedOncePerPerson() = runBlocking {
+        val ann = Person("ann")
+        val bob = Person("bob")
+        val space = space(ann)
+        val poll = ann.sent("poll", mapOf("communityId" to space, "question" to "Which?", "description" to "",
+            "options" to listOf("Red", "Blue"), "duration" to 86_400_000L, "multiple" to false, "resultsFirst" to true)).recordId
+        ann.sent("vote", ann.vote(poll, space, 0))
+        bob.sent("vote", bob.vote(poll, space, 1))
+        delay(600)
+        val root = "$NAMESPACE/polls/$poll"
+        assertEquals(mapOf(ann.key.publicKey to true), relays.node("$root/options/0/voters"))
+        assertEquals(mapOf(bob.key.publicKey to true), relays.node("$root/options/1/voters"))
+        assertEquals(2L, relays.node(root)!!["totalVotes"])
+        assertEquals(1L, relays.node("$NAMESPACE/communities/$space/polls/$poll/options/1")!!["votes"])
+        // The same person on a second device that does not know about the first vote.
+        ann.ledger.release(poll)
+        val second = ann.send("vote", ann.vote(poll, space, 1))
+        assertEquals(JobState.Failed, second.state)
+        assertNull("a refused vote leaves no receipt", ann.ledger.receipt(poll))
+        assertEquals(2L, relays.node(root)!!["totalVotes"])
+    }
+
+    @Test
+    fun commentsCanBeEditedAndDeletedByTheirAuthorOnly() = runBlocking {
+        val ann = Person("ann")
+        val bob = Person("bob")
+        val space = space(ann)
+        val post = ann.sent("post", mapOf("communityId" to space, "title" to "Thread", "content" to "")).recordId
+        val comment = bob.sent("comment", mapOf("target" to post, "communityId" to space, "content" to "First")).recordId
+        val reply = ann.sent("comment", mapOf("target" to post, "communityId" to space, "content" to "Second", "parentId" to comment)).recordId
+        assertEquals(comment, relays.node("$NAMESPACE/comments/$reply")!!["parentId"])
+        delay(500)
+        assertEquals(2L, relays.node("$NAMESPACE/posts/$post")!!["commentCount"])
+        bob.sent("edit", mapOf("target" to comment, "content" to "Changed"))
+        val edited = relays.node("$NAMESPACE/comments/$comment")!!
+        assertEquals("Changed", edited["content"])
+        assertEquals(SignatureState.Verified, commentSignature(edited))
+        assertEquals(JobState.Failed, ann.send("edit", mapOf("target" to comment, "content" to "Hijack")).state)
+        bob.sent("delete", mapOf("target" to comment))
+        assertEquals(true, relays.node("$NAMESPACE/comments/$comment")!!["deleted"])
+    }
+
+    @Test
+    fun likesAndProfilesAreAccepted() = runBlocking {
+        val ann = Person("ann")
+        val space = space(ann)
+        val post = ann.sent("post", mapOf("communityId" to space, "title" to "Like me", "content" to "")).recordId
+        val up = mapOf("target" to post, "targetType" to "post", "value" to "up")
+        ann.sent("react", up)
+        ann.sent("react", up + ("value" to "none"))
+        ann.sent("react", up)
+        val tally = relays.get("/api/vote-tally?ids=$post")
+        assertTrue(Js.stringify(tally.body), Js.stringify(tally.body).contains("1"))
+        ann.sent("profile", mapOf("id" to ann.key.publicKey, "username" to "ann", "displayName" to "Ann", "bio" to "Hi", "showRealName" to false))
+        assertEquals("Ann", relays.node("$NAMESPACE/users/${ann.key.publicKey}")!!["displayName"])
+    }
+
+    @Test
+    fun workSurvivesAnUnreachableRelayAndARestart() = runBlocking {
+        val ann = Person("ann")
+        val space = space(ann)
+        val offline = Relays(RelayAddresses("http://127.0.0.1:9", "http://127.0.0.1:9"))
+        val store = JsonFile(File(ann.dir, "later.json"))
+        val first = Outbox(offline, ann.ledger, store, ann.dir, "d", { ann.signer })
+        first.add("post", mapOf("communityId" to space, "title" to "Written offline", "content" to ""))
+        assertFalse(first.run())
+        assertEquals(JobState.Waiting, first.state.value.single().state)
+        val restarted = Outbox(relays, ann.ledger, store, ann.dir, "d", { ann.signer }, clock = { System.currentTimeMillis() + 60_000 })
+        assertTrue(restarted.run())
+        assertNotNull(relays.node("$NAMESPACE/posts/" + restarted.state.value.single().recordId))
+    }
+
+    private suspend fun ids(path: String): List<String> {
+        repeat(8) {
+            val items = (relays.get(path).body["items"] as? List<*>).orEmpty().mapNotNull { it.asFields()?.obj("data")?.text("id") }
+            if (items.isNotEmpty()) return items
+            delay(500)
+        }
+        throw IOException("Nothing in the feed")
+    }
+}

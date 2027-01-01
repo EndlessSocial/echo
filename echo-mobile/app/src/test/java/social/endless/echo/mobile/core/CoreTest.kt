@@ -93,6 +93,8 @@ class CoreTest {
         assertEquals(SignatureState.Verified, commentSignature(fields))
         assertEquals(SignatureState.Invalid, commentSignature(fields + ("content" to "Changed")))
         assertEquals(SignatureState.Invalid, commentSignature(fields + ("authorId" to "0".repeat(64))))
+        // A valid signature proves nothing about an author who is not named by a key.
+        assertEquals(SignatureState.Unsigned, commentSignature(fields + ("authorId" to "admin")))
         assertEquals(SignatureState.Unsigned, commentSignature(fields - "contentSignature"))
     }
 

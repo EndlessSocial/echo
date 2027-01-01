@@ -338,7 +338,7 @@ internal data class Block(
 
 internal enum class SignatureState { Verified, Invalid, Unsigned }
 
-/** Whether a comment read from a relay carries its author's signature. */
+/** Verified means: unchanged, and signed by the key that is named as the author. */
 internal fun commentSignature(fields: Map<String, Any?>): SignatureState {
     val publicKey = fields.text("authorPubkey")
     val signature = fields.text("contentSignature")
@@ -348,7 +348,12 @@ internal fun commentSignature(fields: Map<String, Any?>): SignatureState {
         "communityId" to fields.text("communityId"), "timestamp" to fields.long("createdAt"),
     )
     val text = if (fields.long("canonVersion") == 2L) Js.canonical(payload) else Js.stringify(payload)
+    if (!verifyText(sha256Hex(text), signature, publicKey)) return SignatureState.Invalid
     val named = fields.text("authorId")
-    val ownKey = !isAccountId(named) || named == publicKey
-    return if (ownKey && verifyText(sha256Hex(text), signature, publicKey)) SignatureState.Verified else SignatureState.Invalid
+    return when {
+        named.equals(publicKey, ignoreCase = true) -> SignatureState.Verified
+        // The text is intact, but an old-style author id says nothing about who holds the key.
+        !isAccountId(named.lowercase()) -> SignatureState.Unsigned
+        else -> SignatureState.Invalid
+    }
 }
